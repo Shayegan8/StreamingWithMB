@@ -92,3 +92,4 @@ TODO:
 - Add a stacked logic for deletion which just write something in like uuid,DEAD DEAD shows this uuid dosent exist anymore so delete all that relates to it And after that delete the uuidDEAD too (indexing)
 - Iv shouldn't be just random, if provider changes chunks in message buses or even cdn fucks with it they can alert connections
 - Well If i run it in production i need managed concurrency, need to control any work with a big pool, for fixed memory usage
+- Redis connections should be recreated like about every 3-5 minute (randomly selected) like we have a redis connection 1m or 30s before destruction of it we open new redis connection and make everyone use this, but why? because it will look more like https because without this the connection is alive like about hours and its abnormal, port 443 helps too
