@@ -56,7 +56,7 @@ config.json sample for vpn server
         "0",
         "1"
     ],
-    "concurrency": 2500 // how much a prefix can make callback (socket),
+    "concurrency": 2500, // how much a prefix can make callback (socket)
     "logger": false
 }
 ```
