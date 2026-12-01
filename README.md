@@ -31,7 +31,8 @@ Sample config.json that should be in current directory you run the proxy client
     "minimalClient": true, // If you want a client dont restrict http calls and manage open sockets and etc or your provider dosent support new sdks you need this 
     "pingAllT": false, // some redis endpoints get timeout, i kept all redis connections alive however it might not help
     "prefix": "0", // this prefix should be in config of vpn server
-    "hostname": "e.g cdn, your api destination"
+    "hostname": "e.g cdn, your api destination",
+    "logger": false
 }
 ```
 
@@ -55,7 +56,8 @@ config.json sample for vpn server
         "0",
         "1"
     ],
-    "concurrency": 2500 // how much a prefix can make callback (socket)
+    "concurrency": 2500 // how much a prefix can make callback (socket),
+    "logger": false
 }
 ```
 
