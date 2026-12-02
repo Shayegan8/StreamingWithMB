@@ -496,7 +496,6 @@ const server = net.createServer((socket) => {
                                     fuckQueue.add(() => conn!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                 }
                             }, 100)
-
                         }
                         let blconn: Redis | null
 
