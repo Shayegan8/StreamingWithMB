@@ -611,6 +611,7 @@ if (mode == "http") {
         let delay = 10
         for (let i = 0; i < 200; i++) {
             try {
+                logger("Again here")
                 if (ctl.signal.aborted) {
                     logger("Freeing memory")
                     sockets.delete(connectionID)
@@ -624,7 +625,6 @@ if (mode == "http") {
                     })
                     break
                 }
-                logger("Im getting this mother fucker so bad " + key)
                 let bod: Uint8Array<ArrayBufferLike>
                 if (config.minimalClient) {
                     const data = await sclient.getObject(key)
@@ -651,7 +651,7 @@ if (mode == "http") {
                         }))
                     })
                     ctl.abort()
-                    continue
+                    break
                 }
                 logger(`It took me ${Date.now() - dangoz}ms to actually receive this`)
                 logger("Fucked?")
