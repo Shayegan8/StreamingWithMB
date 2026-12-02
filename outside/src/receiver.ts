@@ -454,7 +454,6 @@ if (mode == "http") {
         forcePathStyle: config.pathstyle
     })
 
-
     if (config.delete) {
         const toDeletePQueue = new PQueue({ concurrency: 10000 })
         if (mode == "s3")
@@ -465,6 +464,8 @@ if (mode == "http") {
                         if (!ls.length) {
                             logger(`Nothing to delete`, "info")
                             return
+                        } else {
+                            logger(`Lets collect some garbage`, "info")
                         }
                         await Promise.all(ls.map(async key => toDeletePQueue.add(async () => {
                             const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appServer,${key}/` }), (entry) => entry.key)
@@ -473,6 +474,9 @@ if (mode == "http") {
                             const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key)
                             await Promise.all(lsProxy.map(async proxySeq =>
                                 await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxy,${key}/${proxySeq}`) })))
+                            const lsProxyBand = await Array.fromAsync(sclient.listObjects({ prefix: `proxyband,${key}/` }), (entry) => entry.key)
+                            await Promise.all(lsProxyBand.map(async proxyBandSeq =>
+                                await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxyband,${key}/${proxyBandSeq}`) })))
                         })))
                     } else {
                         const ls = await justForDelete.send(new ListObjectsV2Command({
@@ -492,9 +496,32 @@ if (mode == "http") {
                                 Bucket: bucketName,
                                 Prefix: `proxy,${_objectUUID.Key}/`,
                             }))
+                            const lsProxyBand = await justForDelete.send(new ListObjectsV2Command({
+                                Bucket: bucketName,
+                                Prefix: `proxyband,${_objectUUID.Key}/`,
+                            }))
                             const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key }))
                             const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key }))
+                            const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key }))
                             try {
+                                if (!proxyBandContents?.length && proxyBandContents)
+                                    if (!config.deleteManual)
+                                        await justForDelete.send(
+                                            new DeleteObjectsCommand({
+                                                Bucket: bucketName,
+                                                Delete: {
+                                                    Objects: proxyBandContents
+                                                },
+                                            })
+                                        )
+                                    else
+                                        await Promise.all(proxyBandContents.map(async (key) => {
+                                            await justForDelete.send(new DeleteObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: key.Key
+                                            }))
+                                        }))
+
                                 if (!appServerContents?.length && appServerContents)
                                     if (!config.deleteManual)
                                         await justForDelete.send(
@@ -546,7 +573,7 @@ if (mode == "http") {
     async function interAck(bandwidth: { dumber: number }, aborti: AbortController, connectionID: string, inSeq: string) {
         while (mode == "s3" ? !(aborti.signal.aborted) : true) {
             const now = Date.now()
-            const bandkir = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti)
+            const bandkir = await popperBuffer2(`proxyband,${connectionID}/${inSeq}`, connectionID, aborti)
             bandwidth.dumber = parseInt(Buffer.from(bandkir!).toString('utf8'))
             const nower = Date.now()
             await new Promise((resolve) => {
