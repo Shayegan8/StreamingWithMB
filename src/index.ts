@@ -1,4 +1,4 @@
-import net from 'net'
+import net, { connect } from 'net'
 import crypto from 'crypto'
 import { exit } from 'process'
 import { Redis } from 'ioredis'
@@ -65,76 +65,91 @@ const s3g = new S3Client({
     forcePathStyle: config.pathstyle
 })
 
-let toDelete = new Set<string>()
-let toDeletePQueue = new PQueue({ concurrency: 100 })
-if (mode == "s3")
-    setInterval(async () => {
-        const toDeleteCopy = toDelete
-        if (toDeleteCopy.size != 0) {
-            for (const connectionID of toDelete) {
-                try {
-                    if (config.minimalClient) {
-                        const ls = await Array.fromAsync(sclient.listObjects({ prefix: `appserver,${connectionID}/` }), (entry) => entry.key)
-                        if (!ls.length) {
-                            logger(`Nothing to delete`, "info")
-                            continue
-                        }
-                        await Promise.all(ls.map(async key => await toDeletePQueue.add(async () => await sclient.deleteObject(key))))
-                    } else {
-                        const data2 = await justForDelete.send(new ListObjectsV2Command({
+if (config.delete) {
+    const toDeletePQueue = new PQueue({ concurrency: 10000 })
+    if (mode == "s3")
+        setInterval(async () => {
+            try {
+                if (config.minimalClient) {
+                    const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key)
+                    if (!ls.length) {
+                        logger(`Nothing to delete`, "info")
+                        return
+                    }
+                    await Promise.all(ls.map(async key => toDeletePQueue.add(async () => {
+                        const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appServer,${key}/` }), (entry) => entry.key)
+                        await Promise.all(lsAppServer.map(async appServerSeq =>
+                            await toDeletePQueue.add(async () => { await sclient.deleteObject(`appserver,${key}/${appServerSeq}`) })))
+                        const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key)
+                        await Promise.all(lsProxy.map(async proxySeq =>
+                            await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxy,${key}/${proxySeq}`) })))
+                    })))
+                } else {
+                    const ls = await justForDelete.send(new ListObjectsV2Command({
+                        Bucket: bucketName,
+                        Prefix: `dead/`,
+                    }))
+                    if (!ls.Contents?.length) {
+                        logger(`Nothing to delete`, "info")
+                        return
+                    }
+                    await Promise.all(ls.Contents.map((async (_objectUUID) => toDeletePQueue.add(async () => {
+                        const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
                             Bucket: bucketName,
-                            Prefix: `appserver,${connectionID}/`,
+                            Prefix: `appServer,${_objectUUID.Key}/`,
                         }))
-
-                        const sagjerk2: { Key: string }[] = []
-                        if (data2.Contents && data2.Contents.length != 0) {
-                            for (const element of data2.Contents)
-                                sagjerk2.push({ Key: element.Key! })
-                            if (!config.deleteManual) {
-                                try {
+                        const lsProxy = await justForDelete.send(new ListObjectsV2Command({
+                            Bucket: bucketName,
+                            Prefix: `proxy,${_objectUUID.Key}/`,
+                        }))
+                        const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key }))
+                        const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key }))
+                        try {
+                            if (!appServerContents?.length && appServerContents)
+                                if (!config.deleteManual)
                                     await justForDelete.send(
                                         new DeleteObjectsCommand({
                                             Bucket: bucketName,
                                             Delete: {
-                                                Objects: sagjerk2,
+                                                Objects: appServerContents
                                             },
                                         })
                                     )
-                                } catch (e) {
-                                    logger("Failed to delete with DeleteObjectsCommand trying with DeleteObject", "info")
-                                    try {
-                                        await Promise.all(sagjerk2.map(async (key) => {
-                                            await justForDelete.send(new DeleteObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: key.Key
-                                            }))
-                                        }))
-                                    } catch (e) {
-                                        logger(e as any)
-                                    }
-                                }
-                            } else {
-                                try {
-                                    await Promise.all(sagjerk2.map(async (key) => {
+                                else
+                                    await Promise.all(appServerContents.map(async (key) => {
                                         await justForDelete.send(new DeleteObjectCommand({
                                             Bucket: bucketName,
                                             Key: key.Key
                                         }))
                                     }))
-                                } catch (e) {
-                                    logger(e as any)
-                                }
-                            }
+                            if (!proxyContents?.length && proxyContents)
+                                if (!config.deleteManual)
+                                    await justForDelete.send(
+                                        new DeleteObjectsCommand({
+                                            Bucket: bucketName,
+                                            Delete: {
+                                                Objects: proxyContents
+                                            },
+                                        })
+                                    )
+                                else
+                                    await Promise.all(proxyContents.map(async (key) => {
+                                        await justForDelete.send(new DeleteObjectCommand({
+                                            Bucket: bucketName,
+                                            Key: key.Key
+                                        }))
+                                    }))
+                        } catch (e) {
+                            logger("Failed to delete with DeleteObjectsCommand", "info")
+                            logger(e as any)
                         }
-                    }
-                } catch (e) {
-                    logger(`failed to delete ${connectionID}: ${e}`, "error")
+                    }))))
                 }
+            } catch (e) {
+                logger(`failed to delete ${e}`, "error")
             }
-            toDelete.clear()
-        }
-    }, 10000)
-
+        }, 10000)
+}
 const bucketName = config.bucket
 
 let conn: Redis | null
@@ -192,7 +207,14 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
     for (let i = 0; i < 200; i++) {
         try {
             if (abrt.signal.aborted) {
-                toDelete.add(connectionID)
+                fuckQueue.add(() => {
+                    s3g.send(new PutObjectCommand({
+                        Bucket: bucketName,
+                        Key: `dead/${connectionID}`,
+                        ACL: 'private',
+                        Body: Buffer.from(""),
+                    }))
+                })
                 break
             }
             let bod: Uint8Array<ArrayBufferLike>
@@ -211,8 +233,15 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
             const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
             const realMsg = decryptedChunk.subarray(10)
             if (!Buffer.from('end', 'binary').compare(realMsg)) {
-                toDelete.add(connectionID)
                 abrt.abort()
+                fuckQueue.add(() => {
+                    s3g.send(new PutObjectCommand({
+                        Bucket: bucketName,
+                        Key: `dead/${connectionID}`,
+                        ACL: 'private',
+                        Body: Buffer.from(""),
+                    }))
+                })
                 break
             }
             return bod
@@ -236,13 +265,8 @@ const bandwidthChange = (rtt: { rtt: number }, rttQueue: PQueue, max: { bandwidt
     logger(`RTT ${connectionID}-${dstaddr}:${dstport} = ${String(Math.fround(meseaured / (1000))).slice(0, 5)}s for received packet with length of ${Math.fround(response.length / (1024 * 1024))}mb`, "info")
 }
 
-/*
-We have another 10 fixed length bit in s3 mode
-In this mode we put the length here and if it didnt pass the length of 10, we make it length of 10 by adding s
-Then when server received this packet the thing it does is split it by s well if the length of splited array was 0
-This means we its completed or maybe more than that but it got overflow, but this cant be happening because 2mb
-have 7digit when converted to byte
-*/
+const fuckQueue = new PQueue({ concurrency: config.maxFuckInTime })
+
 const server = net.createServer((socket) => {
     let httpAborter: AbortController | null = null
     socket.on('error', (err) => {
@@ -328,7 +352,7 @@ const server = net.createServer((socket) => {
                                     if (mode == "http") {
                                         if (!httpAborter)
                                             httpAborter = new AbortController()
-                                        rttQueue.add(() => rttObject.rtt = Date.now())
+                                        await rttQueue.add(() => rttObject.rtt = Date.now())
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
                                         while (!httpAborter.signal.aborted) {
                                             const code = await new Promise<number>((resolve) => {
@@ -364,23 +388,23 @@ const server = net.createServer((socket) => {
                                             }
 
                                         }
-                                    } else if (conn)
-                                        await conn.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                    } else if (mode == "redis")
+                                        fuckQueue.add(() => conn!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     else {
-                                        rttQueue.add(() => rttObject.rtt = Date.now())
+                                        await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
-                                            await sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                            fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            })
+                                            }))
                                         else
-                                            await s3g.send(new PutObjectCommand({
+                                            fuckQueue.add(() => s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxy,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
                                                 Body: Buffer.concat([iv, tag, encryptedMsg]),
                                             })).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            })
+                                            }))
                                         logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
                                         inSeq = newVersion!.toString('hex')
                                     }
@@ -392,9 +416,9 @@ const server = net.createServer((socket) => {
                                         const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                         const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                         const tagACK = cipherACK.getAuthTag()
-                                        if (conn) {
-                                            rttQueue.add(() => rttObject.rtt = Date.now())
-                                            await conn.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK]))
+                                        if (mode == "redis") {
+                                            await rttQueue.add(() => rttObject.rtt = Date.now())
+                                            fuckQueue.add(() => conn!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                         }
                                     }
                                 })
@@ -440,37 +464,36 @@ const server = net.createServer((socket) => {
                                 req.end()
                             })
                             logger("And done")
-                        } else if (conn)
-                            await conn.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg]))
+                        } else if (mode == "redis")
+                            fuckQueue.add(() => conn!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
                         else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
-                                await sclient.putObject(`informs/${key}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                fuckQueue.add(() => sclient.putObject(`informs/${key}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
                                     logger(`Problem with pushing inform ${reason}`, "error")
-                                })
+                                }))
                             } else {
-                                await s3g.send(new PutObjectCommand({
+                                fuckQueue.add(() => s3g.send(new PutObjectCommand({
                                     Bucket: bucketName,
                                     Key: `${config.prefix}/informs/${key}`,
                                     ACL: 'private',
                                     Body: Buffer.concat([iv, tag, encryptedMsg]),
                                 })).catch((reason) => {
                                     logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                })
+                                }))
                             }
                         }
                         if (mode == "redis") {
                             inatervo = setInterval(async () => {
                                 if (!sent) {
                                     sent = true
-
                                     rttQueue.add(() => rttObject.rtt = Date.now())
                                     const msgACK = Buffer.from(`${max}`, 'binary')
                                     const ivACK = crypto.randomBytes(12)
                                     const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                     const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                     const tagACK = cipherACK.getAuthTag()
-                                    await conn!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK]))
+                                    fuckQueue.add(() => conn!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                 }
                             }, 100)
 
@@ -505,9 +528,11 @@ const server = net.createServer((socket) => {
                                     clearInterval(pinger!)
                                     clearInterval(inatervo!)
                                     clearImmediate(imedo)
-                                    conn!.del(`ack,${connectionID}`)
-                                    conn!.del(`appserver,${connectionID}`)
-                                    await conn!.del(`proxy,${connectionID}`)
+                                    fuckQueue.add(() => {
+                                        conn!.del(`ack,${connectionID}`)
+                                        conn!.del(`appserver,${connectionID}`)
+                                        conn!.del(`proxy,${connectionID}`)
+                                    })
                                     socket.end()
                                 }
                             }, 10000)
@@ -548,21 +573,34 @@ const server = net.createServer((socket) => {
                                     })
                                     req.write(shit)
                                     req.end()
-                                } else if (conn) {
-                                    conn.del(`ack,${connectionID}`)
-                                    conn.del(`appserver,${connectionID}`)
-                                    await conn.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                } else if (mode == "redis") {
+                                    fuckQueue.add(() => {
+                                        conn!.del(`ack,${connectionID}`)
+                                        conn!.del(`appserver,${connectionID}`)
+                                        conn!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                    })
                                 } else {
                                     try {
-                                        if (config.minimalClient)
-                                            await sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                        else {
-                                            await s3g.send(new PutObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: `proxy,${connectionID}/${inSeq}`,
-                                                ACL: 'private',
-                                                Body: Buffer.concat([iv, tag, encryptedMsg]),
-                                            }))
+                                        if (config.minimalClient) {
+                                            fuckQueue.add(() => {
+                                                sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                                sclient.putObject(`dead/${connectionID}`, Buffer.from(""))
+                                            })
+                                        } else {
+                                            fuckQueue.add(() => {
+                                                s3g.send(new PutObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: `proxy,${connectionID}/${inSeq}`,
+                                                    ACL: 'private',
+                                                    Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                                }))
+                                                s3g.send(new PutObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: `dead/${connectionID}`,
+                                                    ACL: 'private',
+                                                    Body: Buffer.from(""),
+                                                }))
+                                            })
                                         }
                                     } catch (e) {
                                         logger("Problem with s3g " + e, "error")
@@ -574,12 +612,10 @@ const server = net.createServer((socket) => {
                                     clearInterval(inatervo)
                                 clearImmediate(imedo)
                                 if (mode == "s3") {
-                                    toDelete.add(connectionID)
                                     ctl.abort()
                                 }
                                 if (blconn)
                                     blconn.quit().catch(() => { })
-
                             })
                         })
 
@@ -589,16 +625,18 @@ const server = net.createServer((socket) => {
                                 clearInterval(pinger!)
                                 clearInterval(inatervo!)
                                 clearImmediate(imedo)
-                                conn!.del(`ack,${connectionID}`)
-                                conn!.del(`appserver,${connectionID}`)
-                                conn!.del(`proxy,${connectionID}`)
+                                fuckQueue.add(() => {
+                                    conn!.del(`ack,${connectionID}`)
+                                    conn!.del(`appserver,${connectionID}`)
+                                    conn!.del(`proxy,${connectionID}`)
+                                })
                                 blconn!.disconnect(false)
                                 socket.end()
                             })
 
 
                         let outSeq = "0"
-                        const imedo = setImmediate(async () => {
+                        const imedo = setImmediate(async () => { // this dosent need fuckQueue, connection should be smooth, other connection shouldnt work when the we are full
                             while (!ctl.signal.aborted) {
                                 try {
                                     let response: ArrayBuffer | Uint8Array<ArrayBufferLike> | undefined
@@ -616,7 +654,6 @@ const server = net.createServer((socket) => {
                                         })
 
                                         if (!res.ok) {
-                                            logger("dns error")
                                             logger(`${res.status}`)
                                             ctl.abort()
                                         }
@@ -638,7 +675,6 @@ const server = net.createServer((socket) => {
                                         if (blconn)
                                             blconn.quit().catch(() => { })
                                         if (mode == "s3") {
-                                            toDelete.add(connectionID)
                                             ctl.abort()
                                         } else if (mode == "redis") {
                                             const msg = Buffer.from('end', 'binary')
@@ -691,7 +727,6 @@ const server = net.createServer((socket) => {
                                         if (blconn)
                                             blconn.quit().catch(() => { })
                                         if (mode == "s3") {
-                                            toDelete.add(connectionID)
                                             ctl.abort()
                                         } else {
                                             const msg = Buffer.from('end', 'binary')

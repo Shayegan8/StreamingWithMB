@@ -113,6 +113,9 @@ async function readBlocking(sock: net.Socket, timeoutMs: number, buffass: Buffer
     })
 }
 
+const fuckQueue = new PQueue({ concurrency: config.maxFuckInTime })
+
+
 if (mode == "http") {
     /*
         client sends 2 kind of data
@@ -451,81 +454,92 @@ if (mode == "http") {
         forcePathStyle: config.pathstyle
     })
 
-    let toDelete = new Set<string>()
-    let toDeletePQueue = new PQueue({ concurrency: 100 })
-    const intervalQueue = new PQueue({ concurrency: 1 })
-    if (mode == "s3")
-        setInterval(async () => {
-            intervalQueue.add(async () => {
-                const toDeleteCopy = [...toDelete]
-                if (toDeleteCopy.length != 0) {
-                    for (const connectionID of toDelete) {
-                        try {
-                            if (config.minimalClient) {
-                                const ls = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${connectionID}/` }), (entry) => entry.key)
-                                if (!ls.length) {
-                                    logger(`Nothing to delete`, "info")
-                                    continue
-                                }
-                                await Promise.all(ls.map(async key => await toDeletePQueue.add(async () => await sclient.deleteObject(key))))
-                            } else {
-                                const data2 = await justForDelete.send(new ListObjectsV2Command({
-                                    Bucket: bucketName,
-                                    Prefix: `proxy,${connectionID}/`,
-                                }))
 
-                                const sagjerk2: { Key: string }[] = []
-                                if (data2.Contents && data2.Contents.length != 0) {
-                                    for (const element of data2.Contents)
-                                        sagjerk2.push({ Key: element.Key! })
-                                    if (!config.deleteManual) {
-                                        try {
-                                            await justForDelete.send(
-                                                new DeleteObjectsCommand({
-                                                    Bucket: bucketName,
-                                                    Delete: {
-                                                        Objects: sagjerk2,
-                                                    },
-                                                })
-                                            )
-                                        } catch (e) {
-                                            logger("Failed to delete with DeleteObjectsCommand trying with DeleteObject", "info")
-                                            try {
-                                                await Promise.all(sagjerk2.map(async (key) => {
-                                                    await justForDelete.send(new DeleteObjectCommand({
-                                                        Bucket: bucketName,
-                                                        Key: key.Key
-                                                    }))
-                                                }))
-                                            } catch (e) {
-                                                logger("Ok this failed too? why?")
-                                                logger(e as any)
-                                            }
-                                        }
-                                    } else {
-                                        try {
-                                            await Promise.all(sagjerk2.map(async (key) => {
-                                                await justForDelete.send(new DeleteObjectCommand({
-                                                    Bucket: bucketName,
-                                                    Key: key.Key
-                                                }))
-                                            }))
-                                        } catch (e) {
-                                            logger("Ok this failed too? why?")
-                                            logger(e as any)
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (e) {
-                            logger(`failed to delete ${connectionID}: ${e}`, "error")
+    if (config.delete) {
+        const toDeletePQueue = new PQueue({ concurrency: 10000 })
+        if (mode == "s3")
+            setInterval(async () => {
+                try {
+                    if (config.minimalClient) {
+                        const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key)
+                        if (!ls.length) {
+                            logger(`Nothing to delete`, "info")
+                            return
                         }
+                        await Promise.all(ls.map(async key => toDeletePQueue.add(async () => {
+                            const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appServer,${key}/` }), (entry) => entry.key)
+                            await Promise.all(lsAppServer.map(async appServerSeq =>
+                                await toDeletePQueue.add(async () => { await sclient.deleteObject(`appserver,${key}/${appServerSeq}`) })))
+                            const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key)
+                            await Promise.all(lsProxy.map(async proxySeq =>
+                                await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxy,${key}/${proxySeq}`) })))
+                        })))
+                    } else {
+                        const ls = await justForDelete.send(new ListObjectsV2Command({
+                            Bucket: bucketName,
+                            Prefix: `dead/`,
+                        }))
+                        if (!ls.Contents?.length) {
+                            logger(`Nothing to delete`, "info")
+                            return
+                        }
+                        await Promise.all(ls.Contents.map((async (_objectUUID) => toDeletePQueue.add(async () => {
+                            const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
+                                Bucket: bucketName,
+                                Prefix: `appServer,${_objectUUID.Key}/`,
+                            }))
+                            const lsProxy = await justForDelete.send(new ListObjectsV2Command({
+                                Bucket: bucketName,
+                                Prefix: `proxy,${_objectUUID.Key}/`,
+                            }))
+                            const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key }))
+                            const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key }))
+                            try {
+                                if (!appServerContents?.length && appServerContents)
+                                    if (!config.deleteManual)
+                                        await justForDelete.send(
+                                            new DeleteObjectsCommand({
+                                                Bucket: bucketName,
+                                                Delete: {
+                                                    Objects: appServerContents
+                                                },
+                                            })
+                                        )
+                                    else
+                                        await Promise.all(appServerContents.map(async (key) => {
+                                            await justForDelete.send(new DeleteObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: key.Key
+                                            }))
+                                        }))
+                                if (!proxyContents?.length && proxyContents)
+                                    if (!config.deleteManual)
+                                        await justForDelete.send(
+                                            new DeleteObjectsCommand({
+                                                Bucket: bucketName,
+                                                Delete: {
+                                                    Objects: proxyContents
+                                                },
+                                            })
+                                        )
+                                    else
+                                        await Promise.all(proxyContents.map(async (key) => {
+                                            await justForDelete.send(new DeleteObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: key.Key
+                                            }))
+                                        }))
+                            } catch (e) {
+                                logger("Failed to delete with DeleteObjectsCommand", "info")
+                                logger(e as any)
+                            }
+                        }))))
                     }
-                    toDelete.clear()
+                } catch (e) {
+                    logger(`failed to delete ${e}`, "error")
                 }
-            })
-        }, 10000)
-
+            }, 10000)
+    }
     const bucketName = config.bucket
     const interACKPool = new PQueue({ concurrency: 1000 })
 
@@ -573,7 +587,14 @@ if (mode == "http") {
                 if (ctl.signal.aborted) {
                     logger("Freeing memory")
                     sockets.delete(connectionID)
-                    toDelete.add(connectionID)
+                    fuckQueue.add(() => {
+                        s3.send(new PutObjectCommand({
+                            Bucket: bucketName,
+                            Key: `dead/${connectionID}`,
+                            ACL: 'private',
+                            Body: Buffer.from(""),
+                        }))
+                    })
                     break
                 }
                 logger("Im getting this mother fucker so bad " + key)
@@ -594,7 +615,14 @@ if (mode == "http") {
                 const realMsg = decryptedChunk.subarray(10)
                 if (!Buffer.from('end', 'binary').compare(realMsg)) {
                     sockets.delete(connectionID)
-                    toDelete.add(connectionID)
+                    fuckQueue.add(() => {
+                        s3.send(new PutObjectCommand({
+                            Bucket: bucketName,
+                            Key: `dead/${connectionID}`,
+                            ACL: 'private',
+                            Body: Buffer.from(""),
+                        }))
+                    })
                     ctl.abort()
                     break
                 }
@@ -708,7 +736,14 @@ if (mode == "http") {
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
                         } else {
-                            toDelete.add(connectionID)
+                            fuckQueue.add(() => {
+                                s3.send(new PutObjectCommand({
+                                    Bucket: bucketName,
+                                    Key: `dead/${connectionID}`,
+                                    ACL: 'private',
+                                    Body: Buffer.from(""),
+                                }))
+                            })
                         }
                         break
                     }
@@ -1048,7 +1083,7 @@ if (mode == "http") {
                                         logger("OK HERE!" + key)
                                         const daljerk = await sclient.getObject(key)
                                         logger("OK so now this means we really have the shit out of it")
-                                        callback(new Uint8Array(await daljerk.arrayBuffer()))
+                                        fuckQueue.add(async () => callback(new Uint8Array(await daljerk.arrayBuffer())))
                                     } catch (e) {
                                         logger("Bad batch " + e)
                                     }
