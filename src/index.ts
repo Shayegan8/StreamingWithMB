@@ -65,118 +65,119 @@ const s3g = new S3Client({
     forcePathStyle: config.pathstyle
 })
 
-if (config.delete) {
+if (config.delete && mode == "s3") {
     const toDeletePQueue = new PQueue({ concurrency: 10000 })
-    if (mode == "s3")
-        setInterval(async () => {
-            try {
-                if (config.minimalClient) {
-                    const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key)
-                    if (!ls.length) {
-                        logger(`Nothing to delete`, "info")
-                        return
-                    } else {
-                        logger(`Lets collect some garbage`, "info")
-                    }
-                    await Promise.all(ls.map(async key => toDeletePQueue.add(async () => {
-                        const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appServer,${key}/` }), (entry) => entry.key)
-                        await Promise.all(lsAppServer.map(async appServerSeq =>
-                            await toDeletePQueue.add(async () => { await sclient.deleteObject(`appserver,${key}/${appServerSeq}`) })))
-                        const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key)
-                        await Promise.all(lsProxy.map(async proxySeq =>
-                            await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxy,${key}/${proxySeq}`) })))
-                        const lsProxyBand = await Array.fromAsync(sclient.listObjects({ prefix: `proxyband,${key}/` }), (entry) => entry.key)
-                        await Promise.all(lsProxyBand.map(async proxyBandSeq =>
-                            await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxyband,${key}/${proxyBandSeq}`) })))
-                    })))
+    setInterval(async () => {
+        try {
+            if (config.minimalClient) {
+                const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key)
+                logger("hmm")
+                if (!ls.length) {
+                    logger(`Nothing to delete`, "info")
+                    return
                 } else {
-                    const ls = await justForDelete.send(new ListObjectsV2Command({
-                        Bucket: bucketName,
-                        Prefix: `dead/`,
-                    }))
-                    if (!ls.Contents?.length) {
-                        logger(`Nothing to delete`, "info")
-                        return
-                    }
-                    await Promise.all(ls.Contents.map((async (_objectUUID) => toDeletePQueue.add(async () => {
-                        const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
-                            Bucket: bucketName,
-                            Prefix: `appServer,${_objectUUID.Key}/`,
-                        }))
-                        const lsProxy = await justForDelete.send(new ListObjectsV2Command({
-                            Bucket: bucketName,
-                            Prefix: `proxy,${_objectUUID.Key}/`,
-                        }))
-                        const lsProxyBand = await justForDelete.send(new ListObjectsV2Command({
-                            Bucket: bucketName,
-                            Prefix: `proxyband,${_objectUUID.Key}/`,
-                        }))
-                        const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key }))
-                        const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key }))
-                        const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key }))
-                        try {
-                            if (!proxyBandContents?.length && proxyBandContents)
-                                if (!config.deleteManual)
-                                    await justForDelete.send(
-                                        new DeleteObjectsCommand({
-                                            Bucket: bucketName,
-                                            Delete: {
-                                                Objects: proxyBandContents
-                                            },
-                                        })
-                                    )
-                                else
-                                    await Promise.all(proxyBandContents.map(async (key) => {
-                                        await justForDelete.send(new DeleteObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: key.Key
-                                        }))
-                                    }))
-
-                            if (!appServerContents?.length && appServerContents)
-                                if (!config.deleteManual)
-                                    await justForDelete.send(
-                                        new DeleteObjectsCommand({
-                                            Bucket: bucketName,
-                                            Delete: {
-                                                Objects: appServerContents
-                                            },
-                                        })
-                                    )
-                                else
-                                    await Promise.all(appServerContents.map(async (key) => {
-                                        await justForDelete.send(new DeleteObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: key.Key
-                                        }))
-                                    }))
-                            if (!proxyContents?.length && proxyContents)
-                                if (!config.deleteManual)
-                                    await justForDelete.send(
-                                        new DeleteObjectsCommand({
-                                            Bucket: bucketName,
-                                            Delete: {
-                                                Objects: proxyContents
-                                            },
-                                        })
-                                    )
-                                else
-                                    await Promise.all(proxyContents.map(async (key) => {
-                                        await justForDelete.send(new DeleteObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: key.Key
-                                        }))
-                                    }))
-                        } catch (e) {
-                            logger("Failed to delete with DeleteObjectsCommand", "info")
-                            logger(e as any)
-                        }
-                    }))))
+                    logger(`Letsadw collect some garbage`, "info")
                 }
-            } catch (e) {
-                logger(`failed to delete ${e}`, "error")
+                logger("Ooooooookay")
+                await Promise.all(ls.map(async key => toDeletePQueue.add(async () => {
+                    const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appServer,${key}/` }), (entry) => entry.key)
+                    await Promise.all(lsAppServer.map(async appServerSeq =>
+                        await toDeletePQueue.add(async () => { await sclient.deleteObject(`appserver,${key}/${appServerSeq}`) })))
+                    const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key)
+                    await Promise.all(lsProxy.map(async proxySeq =>
+                        await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxy,${key}/${proxySeq}`) })))
+                    const lsProxyBand = await Array.fromAsync(sclient.listObjects({ prefix: `proxyband,${key}/` }), (entry) => entry.key)
+                    await Promise.all(lsProxyBand.map(async proxyBandSeq =>
+                        await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxyband,${key}/${proxyBandSeq}`) })))
+                })))
+            } else {
+                const ls = await justForDelete.send(new ListObjectsV2Command({
+                    Bucket: bucketName,
+                    Prefix: `dead/`,
+                }))
+                if (!ls.Contents?.length) {
+                    logger(`Nothing to delete`, "info")
+                    return
+                }
+                await Promise.all(ls.Contents.map((async (_objectUUID) => toDeletePQueue.add(async () => {
+                    const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
+                        Bucket: bucketName,
+                        Prefix: `appServer,${_objectUUID.Key}/`,
+                    }))
+                    const lsProxy = await justForDelete.send(new ListObjectsV2Command({
+                        Bucket: bucketName,
+                        Prefix: `proxy,${_objectUUID.Key}/`,
+                    }))
+                    const lsProxyBand = await justForDelete.send(new ListObjectsV2Command({
+                        Bucket: bucketName,
+                        Prefix: `proxyband,${_objectUUID.Key}/`,
+                    }))
+                    const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key! }))
+                    const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key! }))
+                    const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key! }))
+                    try {
+                        if (!proxyBandContents?.length && proxyBandContents)
+                            if (!config.deleteManual)
+                                await justForDelete.send(
+                                    new DeleteObjectsCommand({
+                                        Bucket: bucketName,
+                                        Delete: {
+                                            Objects: proxyBandContents
+                                        },
+                                    })
+                                )
+                            else
+                                await Promise.all(proxyBandContents.map(async (key) => {
+                                    await justForDelete.send(new DeleteObjectCommand({
+                                        Bucket: bucketName,
+                                        Key: key.Key
+                                    }))
+                                }))
+
+                        if (!appServerContents?.length && appServerContents)
+                            if (!config.deleteManual)
+                                await justForDelete.send(
+                                    new DeleteObjectsCommand({
+                                        Bucket: bucketName,
+                                        Delete: {
+                                            Objects: appServerContents
+                                        },
+                                    })
+                                )
+                            else
+                                await Promise.all(appServerContents.map(async (key) => {
+                                    await justForDelete.send(new DeleteObjectCommand({
+                                        Bucket: bucketName,
+                                        Key: key.Key
+                                    }))
+                                }))
+                        if (!proxyContents?.length && proxyContents)
+                            if (!config.deleteManual)
+                                await justForDelete.send(
+                                    new DeleteObjectsCommand({
+                                        Bucket: bucketName,
+                                        Delete: {
+                                            Objects: proxyContents
+                                        },
+                                    })
+                                )
+                            else
+                                await Promise.all(proxyContents.map(async (key) => {
+                                    await justForDelete.send(new DeleteObjectCommand({
+                                        Bucket: bucketName,
+                                        Key: key.Key
+                                    }))
+                                }))
+                    } catch (e) {
+                        logger("Failed to delete with DeleteObjectsCommand", "info")
+                        logger(e as any)
+                    }
+                }))))
             }
-        }, 10000)
+        } catch (e) {
+            logger(`failed to delete ${e}`, "error")
+        }
+    }, 10000)
 }
 const bucketName = config.bucket
 
@@ -235,14 +236,17 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
     for (let i = 0; i < 200; i++) {
         try {
             if (abrt.signal.aborted) {
-                fuckQueue.add(() => {
-                    s3g.send(new PutObjectCommand({
-                        Bucket: bucketName,
-                        Key: `dead/${connectionID}`,
-                        ACL: 'private',
-                        Body: Buffer.from(""),
-                    }))
-                })
+                if (config.minimalClient)
+                    sclient.putObject(`dead/${connectionID}`, "0")
+                else
+                    fuckQueue.add(() => {
+                        s3g.send(new PutObjectCommand({
+                            Bucket: bucketName,
+                            Key: `dead/${connectionID}`,
+                            ACL: 'private',
+                            Body: "0",
+                        }))
+                    })
                 break
             }
             let bod: Uint8Array<ArrayBufferLike>
@@ -263,12 +267,17 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
             if (!Buffer.from('end', 'binary').compare(realMsg)) {
                 abrt.abort()
                 fuckQueue.add(() => {
-                    s3g.send(new PutObjectCommand({
-                        Bucket: bucketName,
-                        Key: `dead/${connectionID}`,
-                        ACL: 'private',
-                        Body: Buffer.from(""),
-                    }))
+                    if (config.minimalClient)
+                        sclient.putObject(`dead/${connectionID}`, "0")
+                    else
+                        fuckQueue.add(() => {
+                            s3g.send(new PutObjectCommand({
+                                Bucket: bucketName,
+                                Key: `dead/${connectionID}`,
+                                ACL: 'private',
+                                Body: "0",
+                            }))
+                        })
                 })
                 break
             }
@@ -611,7 +620,7 @@ const server = net.createServer((socket) => {
                                         if (config.minimalClient) {
                                             fuckQueue.add(() => {
                                                 sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                                sclient.putObject(`dead/${connectionID}`, Buffer.from(""))
+                                                sclient.putObject(`dead/${connectionID}`, "0")
                                             })
                                         } else {
                                             fuckQueue.add(() => {
@@ -625,7 +634,7 @@ const server = net.createServer((socket) => {
                                                     Bucket: bucketName,
                                                     Key: `dead/${connectionID}`,
                                                     ACL: 'private',
-                                                    Body: Buffer.from(""),
+                                                    Body: "0",
                                                 }))
                                             })
                                         }
