@@ -75,6 +75,8 @@ if (config.delete) {
                     if (!ls.length) {
                         logger(`Nothing to delete`, "info")
                         return
+                    } else {
+                        logger(`Lets collect some garbage`, "info")
                     }
                     await Promise.all(ls.map(async key => toDeletePQueue.add(async () => {
                         const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appServer,${key}/` }), (entry) => entry.key)
@@ -83,6 +85,9 @@ if (config.delete) {
                         const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key)
                         await Promise.all(lsProxy.map(async proxySeq =>
                             await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxy,${key}/${proxySeq}`) })))
+                        const lsProxyBand = await Array.fromAsync(sclient.listObjects({ prefix: `proxyband,${key}/` }), (entry) => entry.key)
+                        await Promise.all(lsProxyBand.map(async proxyBandSeq =>
+                            await toDeletePQueue.add(async () => { await sclient.deleteObject(`proxyband,${key}/${proxyBandSeq}`) })))
                     })))
                 } else {
                     const ls = await justForDelete.send(new ListObjectsV2Command({
@@ -102,9 +107,32 @@ if (config.delete) {
                             Bucket: bucketName,
                             Prefix: `proxy,${_objectUUID.Key}/`,
                         }))
+                        const lsProxyBand = await justForDelete.send(new ListObjectsV2Command({
+                            Bucket: bucketName,
+                            Prefix: `proxyband,${_objectUUID.Key}/`,
+                        }))
                         const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key }))
                         const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key }))
+                        const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key }))
                         try {
+                            if (!proxyBandContents?.length && proxyBandContents)
+                                if (!config.deleteManual)
+                                    await justForDelete.send(
+                                        new DeleteObjectsCommand({
+                                            Bucket: bucketName,
+                                            Delete: {
+                                                Objects: proxyBandContents
+                                            },
+                                        })
+                                    )
+                                else
+                                    await Promise.all(proxyBandContents.map(async (key) => {
+                                        await justForDelete.send(new DeleteObjectCommand({
+                                            Bucket: bucketName,
+                                            Key: key.Key
+                                        }))
+                                    }))
+
                             if (!appServerContents?.length && appServerContents)
                                 if (!config.deleteManual)
                                     await justForDelete.send(
@@ -693,11 +721,11 @@ const server = net.createServer((socket) => {
                                     sent = false
                                     bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, `${DSTPORT}`, response)
                                     if (mode == "s3")
-                                        sclient.putObject(`proxy,ack,${connectionID}/${inSeq}`, Buffer.from(`${max}`))
+                                        sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max}`))
                                     else if (mode == "redis")
                                         s3g.send(new PutObjectCommand({
                                             Bucket: bucketName,
-                                            Key: `proxy,ack,${connectionID}/${inSeq}`,
+                                            Key: `proxyband,${connectionID}/${inSeq}`,
                                             ACL: 'private',
                                             Body: Buffer.from(`${max}`),
                                         })).catch((reason) => {
