@@ -624,7 +624,7 @@ if (mode == "http") {
                         }))
                     })
                     ctl.abort()
-                    break
+                    continue
                 }
                 logger(`It took me ${Date.now() - dangoz}ms to actually receive this`)
                 logger("Fucked?")
