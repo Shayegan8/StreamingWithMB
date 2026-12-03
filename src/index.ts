@@ -8,8 +8,10 @@ import { S3Client as S3Light } from '@bradenmacdonald/s3-lite-client'
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import https from 'https'
 import http from 'http'
+import httpcloak from "httpcloak"
 
 const mode = config.mode
+const session = new httpcloak.Session({ preset: "chrome-latest" })
 
 const sclient = new S3Light({
     endPoint: config.endpointUrl,
@@ -472,38 +474,25 @@ const server = net.createServer((socket) => {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
                                         while (!httpAborter.signal.aborted) {
-                                            const code = await new Promise<number>((resolve) => {
-                                                const req = http.request({
-                                                    hostname: config.hostname,
-                                                    port: 8000,
-                                                    path: `/dc`,
-                                                    method: 'POST',
+                                            try {
+                                                const resp = await session.post(`https://${config.hostname}/dc`, {
                                                     headers: {
                                                         'cd': connectionID,
-                                                        'bd': max.bandwidth,
+                                                        'bd': `${max.bandwidth}`,
                                                         'Content-Type': 'application/octet-stream',
-                                                        'Content-Length': shit.length
+                                                        'Content-Length': `${shit.length}`
                                                     },
-                                                }, (resp) => {
-                                                    resp.on('data', () => { })
-                                                    resp.on('end', () => {
-                                                        resolve(resp.statusCode!)
-                                                    })
-                                                    resp.on('error', () => {
-                                                        resolve(0)
-                                                    })
+                                                    body: shit
                                                 })
-                                                req.write(shit)
-                                                req.end()
-                                            })
-
-                                            if (code == 203) {
-                                                await new Promise<void>((resolve) => setTimeout(resolve, 100))
-                                                continue
-                                            } else {
-                                                break
+                                                if (resp.statusCode == 203) {
+                                                    await new Promise<void>((resolve) => setTimeout(resolve, 100))
+                                                    continue
+                                                } else {
+                                                    break
+                                                }
+                                            } catch (e) {
+                                                console.log(e as any)
                                             }
-
                                         }
                                     } else if (mode == "redis") {
                                         logger("Real shit pack")
@@ -568,19 +557,17 @@ const server = net.createServer((socket) => {
                         if (mode == "http") {
                             logger("Before al bachein")
                             const shit = Buffer.concat([iv, tag, encryptedMsg])
-                            await new Promise<void>((resolve, reject) => {
-                                const req = http.request({
-                                    hostname: config.hostname, port: 8000,
-                                    path: `/inform`, method: 'POST',
-                                    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': shit.length },
-                                }, (res) => {
-                                    res.on("data", () => { })
-                                    res.on('end', resolve)
+                            try {
+                                await session.post(`https://${config.hostname}/inform`, {
+                                    headers: {
+                                        'Content-Type': 'application/octet-stream',
+                                        'Content-Length': `${shit.length}`
+                                    },
+                                    body: shit
                                 })
-                                req.on('error', reject)
-                                req.write(shit)
-                                req.end()
-                            })
+                            } catch (e) {
+                                console.log(e as any)
+                            }
                             logger("And done")
                         } else if (mode == "redis") {
                             logger(`This raggedy piece of shit inform${config.prefix}`)
@@ -674,19 +661,17 @@ const server = net.createServer((socket) => {
                                 if (mode == "http") {
                                     httpAborter?.abort()
                                     const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                    const req = http.request({
-                                        hostname: config.hostname,
-                                        port: 8000,
-                                        path: `/end`,
-                                        method: 'POST',
-                                        headers: {
-                                            'cd': connectionID,
-                                            'Content-Type': 'application/octet-stream',
-                                            'Content-Length': shit.length
-                                        }
-                                    })
-                                    req.write(shit)
-                                    req.end()
+                                    try {
+                                        await session.post(`https://${config.hostname}/end`, {
+                                            headers: {
+                                                'Content-Type': 'application/octet-stream',
+                                                'Content-Length': `${shit.length}`
+                                            },
+                                            body: shit
+                                        })
+                                    } catch (e) {
+                                        logger(e as any)
+                                    }
                                 } else if (mode == "redis") {
                                     logger("Writing shitoo")
                                     redisOp((c) => c!.del(`ack,${connectionID}`))
@@ -755,9 +740,8 @@ const server = net.createServer((socket) => {
                                     }
                                     else if (mode == "s3")
                                         response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl)
-                                    else { // https -> http
-                                        const res = await fetch(`http://${config.hostname}:8000/dc`, {
-                                            method: "GET",
+                                    else {
+                                        const res = await session.get(`https://${config.hostname}/dc`, {
                                             headers: {
                                                 'cd': connectionID,
                                                 'bd': `${max.bandwidth}`,
@@ -765,10 +749,10 @@ const server = net.createServer((socket) => {
                                         })
 
                                         if (!res.ok) {
-                                            logger(`${res.status}`)
+                                            logger(`${res.statusCode}`)
                                             ctl.abort()
                                         }
-                                        response = Buffer.from(await res.arrayBuffer())
+                                        response = res.body
                                         if (!response.length) {
                                             await new Promise<void>((resolve) => {
                                                 setTimeout(resolve, 500)
@@ -885,19 +869,17 @@ const server = net.createServer((socket) => {
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                        const req = http.request({
-                                            hostname: config.hostname,
-                                            port: 8000,
-                                            path: `/end`,
-                                            method: 'POST',
-                                            headers: {
-                                                'cd': connectionID,
-                                                'Content-Type': 'application/octet-stream',
-                                                'Content-Length': shit.length
-                                            }
-                                        })
-                                        req.write(shit)
-                                        req.end()
+                                        try {
+                                            await session.post(`https://${config.hostname}/end`, {
+                                                headers: {
+                                                    'Content-Type': 'application/octet-stream',
+                                                    'Content-Length': `${shit.length}`
+                                                },
+                                                body: shit
+                                            })
+                                        } catch (e) {
+                                            console.log(e as any)
+                                        }
                                     }
                                     if (inatervo)
                                         clearInterval(inatervo)
