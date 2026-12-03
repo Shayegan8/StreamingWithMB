@@ -327,14 +327,12 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
                 if (config.minimalClient)
                     sclient.putObject(`dead/${connectionID}`, "0")
                 else
-                    fuckQueue.add(() => {
-                        s3g.send(new PutObjectCommand({
-                            Bucket: bucketName,
-                            Key: `dead/${connectionID}`,
-                            ACL: 'private',
-                            Body: "0",
-                        }))
-                    })
+                    s3g.send(new PutObjectCommand({
+                        Bucket: bucketName,
+                        Key: `dead/${connectionID}`,
+                        ACL: 'private',
+                        Body: "0",
+                    }))
                 break
             }
             let bod: Uint8Array<ArrayBufferLike>
@@ -354,19 +352,15 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
             const realMsg = decryptedChunk.subarray(10)
             if (!Buffer.from('end', 'binary').compare(realMsg)) {
                 abrt.abort()
-                fuckQueue.add(() => {
-                    if (config.minimalClient)
-                        sclient.putObject(`dead/${connectionID}`, "0")
-                    else
-                        fuckQueue.add(() => {
-                            s3g.send(new PutObjectCommand({
-                                Bucket: bucketName,
-                                Key: `dead/${connectionID}`,
-                                ACL: 'private',
-                                Body: "0",
-                            }))
-                        })
-                })
+                if (config.minimalClient)
+                    sclient.putObject(`dead/${connectionID}`, "0")
+                else
+                    s3g.send(new PutObjectCommand({
+                        Bucket: bucketName,
+                        Key: `dead/${connectionID}`,
+                        ACL: 'private',
+                        Body: "0",
+                    }))
                 break
             }
             return bod
@@ -389,8 +383,6 @@ const bandwidthChange = (rtt: { rtt: number }, rttQueue: PQueue, max: { bandwidt
     }
     logger(`RTT ${connectionID}-${dstaddr}:${dstport} = ${String(Math.fround(meseaured / (1000))).slice(0, 5)}s for received packet with length of ${Math.fround(response.length / (1024 * 1024))}mb`, "info")
 }
-
-const fuckQueue = new PQueue({ concurrency: config.maxFuckInTime })
 
 const server = net.createServer((socket) => {
     let httpAborter: AbortController | null = null
@@ -515,22 +507,22 @@ const server = net.createServer((socket) => {
                                         }
                                     } else if (mode == "redis") {
                                         logger("Real shit pack")
-                                        fuckQueue.add(async () => await redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))))
+                                        await redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     } else {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
-                                            fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                            sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            }))
+                                            })
                                         else
-                                            fuckQueue.add(() => s3g.send(new PutObjectCommand({
+                                            s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxy,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
                                                 Body: Buffer.concat([iv, tag, encryptedMsg]),
                                             })).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            }))
+                                            })
                                         logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
                                         inSeq = newVersion!.toString('hex')
                                     }
@@ -544,7 +536,7 @@ const server = net.createServer((socket) => {
                                         const tagACK = cipherACK.getAuthTag()
                                         if (mode == "redis") {
                                             await rttQueue.add(() => rttObject.rtt = Date.now())
-                                            fuckQueue.add(async () => await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK]))))
+                                            await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                         }
                                     }
                                 })
@@ -592,23 +584,23 @@ const server = net.createServer((socket) => {
                             logger("And done")
                         } else if (mode == "redis") {
                             logger(`This raggedy piece of shit inform${config.prefix}`)
-                            fuckQueue.add(async () => await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg]))))
+                            await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
                             logger("adwdadw")
                         } else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
-                                fuckQueue.add(() => sclient.putObject(`informs/${key}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                sclient.putObject(`informs/${key}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
                                     logger(`Problem with pushing inform ${reason}`, "error")
-                                }))
+                                })
                             } else {
-                                fuckQueue.add(() => s3g.send(new PutObjectCommand({
+                                s3g.send(new PutObjectCommand({
                                     Bucket: bucketName,
                                     Key: `${config.prefix}/informs/${key}`,
                                     ACL: 'private',
                                     Body: Buffer.concat([iv, tag, encryptedMsg]),
                                 })).catch((reason) => {
                                     logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                }))
+                                })
                             }
                         }
                         if (mode == "redis") {
@@ -621,7 +613,7 @@ const server = net.createServer((socket) => {
                                     const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                     const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                     const tagACK = cipherACK.getAuthTag()
-                                    fuckQueue.add(async () => await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK]))))
+                                    await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                 }
                             }, 100)
                         }
@@ -652,11 +644,9 @@ const server = net.createServer((socket) => {
                                     clearInterval(pinger!)
                                     clearInterval(inatervo!)
                                     clearImmediate(imedo)
-                                    fuckQueue.add(async () => {
-                                        redisOp((c) => c!.del(`ack,${connectionID}`))
-                                        redisOp((c) => c!.del(`proxy,${connectionID}`))
-                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                    })
+                                    redisOp((c) => c!.del(`ack,${connectionID}`))
+                                    redisOp((c) => c!.del(`proxy,${connectionID}`))
+                                    redisOp((c) => c!.del(`appserver,${connectionID}`))
                                     socket.end()
                                 }
                             }, 10000)
@@ -699,33 +689,27 @@ const server = net.createServer((socket) => {
                                     req.end()
                                 } else if (mode == "redis") {
                                     logger("Writing shitoo")
-                                    fuckQueue.add(async () => {
-                                        redisOp((c) => c!.del(`ack,${connectionID}`))
-                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                        redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                    })
+                                    redisOp((c) => c!.del(`ack,${connectionID}`))
+                                    redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                    redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                 } else {
                                     try {
                                         if (config.minimalClient) {
-                                            fuckQueue.add(() => {
-                                                sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                                sclient.putObject(`dead/${connectionID}`, "0")
-                                            })
+                                            sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            sclient.putObject(`dead/${connectionID}`, "0")
                                         } else {
-                                            fuckQueue.add(() => {
-                                                s3g.send(new PutObjectCommand({
-                                                    Bucket: bucketName,
-                                                    Key: `proxy,${connectionID}/${inSeq}`,
-                                                    ACL: 'private',
-                                                    Body: Buffer.concat([iv, tag, encryptedMsg]),
-                                                }))
-                                                s3g.send(new PutObjectCommand({
-                                                    Bucket: bucketName,
-                                                    Key: `dead/${connectionID}`,
-                                                    ACL: 'private',
-                                                    Body: "0",
-                                                }))
-                                            })
+                                            s3g.send(new PutObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: `proxy,${connectionID}/${inSeq}`,
+                                                ACL: 'private',
+                                                Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                            }))
+                                            s3g.send(new PutObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: `dead/${connectionID}`,
+                                                ACL: 'private',
+                                                Body: "0",
+                                            }))
                                         }
                                     } catch (e) {
                                         logger("Problem with s3g " + e, "error")
@@ -750,11 +734,9 @@ const server = net.createServer((socket) => {
                                 clearInterval(pinger!)
                                 clearInterval(inatervo!)
                                 clearImmediate(imedo)
-                                fuckQueue.add(async () => {
-                                    redisOp((c) => c!.del(`ack,${connectionID}`))
-                                    redisOp((c) => c!.del(`proxy,${connectionID}`))
-                                    redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                })
+                                redisOp((c) => c!.del(`ack,${connectionID}`))
+                                redisOp((c) => c!.del(`proxy,${connectionID}`))
+                                redisOp((c) => c!.del(`appserver,${connectionID}`))
                                 blconn!.disconnect(false)
                                 socket.end()
                             })
@@ -811,12 +793,9 @@ const server = net.createServer((socket) => {
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag();
-                                            fuckQueue.add(() => {
-                                                redisOp((c) => c!.del(`ack,${connectionID}`))
-                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                                redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                            })
-
+                                            redisOp((c) => c!.del(`ack,${connectionID}`))
+                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                            redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                         }
                                         socket.end()
                                         break
@@ -864,11 +843,9 @@ const server = net.createServer((socket) => {
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag();
-                                            fuckQueue.add(() => {
-                                                redisOp((c) => c!.del(`ack,${connectionID}`))
-                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                                redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                            })
+                                            redisOp((c) => c!.del(`ack,${connectionID}`))
+                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                            redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                         }
                                         socket.end()
                                         break
@@ -883,11 +860,9 @@ const server = net.createServer((socket) => {
                                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag();
-                                        fuckQueue.add(() => {
-                                            redisOp((c) => c!.del(`ack,${connectionID}`))
-                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                            redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                        })
+                                        redisOp((c) => c!.del(`ack,${connectionID}`))
+                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                        redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     } else if (mode == "s3") {
                                         try {
                                             if (config.minimalClient) {

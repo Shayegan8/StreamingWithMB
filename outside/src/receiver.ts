@@ -88,11 +88,6 @@ async function readBlocking(sock: net.Socket, timeoutMs: number, buffass: Buffer
             finish(c)
         }
         const onError = () => finish(null)
-        /*
-            The bug is like this
-            client sends client hello after inform
-            but in this period somehow there is no buff
-        */
         const timer = setTimeout(async () => {
             logger("Timeout has been reached")
             if (!length) {
@@ -116,12 +111,6 @@ const fuckQueue = new PQueue({ concurrency: config.maxFuckInTime })
 
 
 if (mode == "http") {
-    /*
-        client sends 2 kind of data
-        one is saying what bandwidth it wants for specific connection
-        another is just request
-        both are encrypted with aes256
-    */
     const serverQ = new PQueue({ concurrency: 1 })
     const server = http.createServer(async (req, resp) => {
         try {
@@ -314,11 +303,6 @@ if (mode == "http") {
                     const pqueue = new PQueue({ concurrency: 1 })
                     logger("I get there right?")
                     while (!finished.signal.aborted) {
-                        // if the socket wasnt close and it was readable continue this process, the 25s timeout will reach
-                        /*
-                            There is no buffer when what? of course there is buffer when client connection and request are in and consumed
-
-                        */
                         const sock = await new Promise<{
                             socket: net.Socket | undefined
                             bandwidth?: number
@@ -336,8 +320,6 @@ if (mode == "http") {
                             if (sock?.socket?.destroyed)
                                 finished.abort()
                         } else {
-                            // chunk contains EVERYTHING that arrived while you were waiting
-                            // (bounded by highWaterMark, ~64 KB default)
                             length += data.length
                             logger("The length: " + length)
                             buffass.push(data)
@@ -1064,7 +1046,6 @@ if (mode == "http") {
                                 }, 100)
                             })
                         })
-                        // notify the proxy appserver dont sends data anymore (half close)
                     } else
                         sockets.get(connectionID)?.socket?.write(realMsg!)
                 }
