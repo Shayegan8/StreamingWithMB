@@ -615,7 +615,7 @@ if (mode == "http") {
     async function popperBuffer2(key: string, connectionID: string, ctl: AbortController) {
         let dangoz = Date.now()
         let delay = 10
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 200; i++) {
             try {
                 logger("Again here")
                 if (ctl.signal.aborted) {
@@ -677,7 +677,7 @@ if (mode == "http") {
             } catch (e) {
                 logger("waiting shit")
                 await new Promise(r => setTimeout(r, delay))
-                delay = Math.min(delay * 2, 500)
+                delay = Math.min(delay ** 2, 500)
             }
         }
     }
@@ -765,9 +765,6 @@ if (mode == "http") {
                     } else {
                         logger(`proxy,${connectionID}/${inSeq}`)
                         request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti)
-                        interACKPool.add(async () => {
-                            interAck(bandwidth, aborti, connectionID, inSeq)
-                        })
                     }
                     logger("IS this because of that proxy, shit?")
                     if (!request) {
@@ -823,6 +820,9 @@ if (mode == "http") {
                         const newVersion = request.subarray(0, 10)
                         inSeq = newVersion.toString('hex')
                         realMsg = request.subarray(10)
+                        interACKPool.add(async () => {
+                            interAck(bandwidth, aborti, connectionID, inSeq)
+                        })
                     }
 
                     let buffered: Uint8Array<ArrayBufferLike> | undefined
