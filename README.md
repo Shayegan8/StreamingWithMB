@@ -94,3 +94,4 @@ MAYBE i add a mechanism that you can use both s3 and redis, like sending your ch
 
 TODO:
 - Iv shouldn't be just random, if provider changes chunks in message buses or even cdn fucks with it they can alert connections
+- key rotation and exchange
