@@ -313,8 +313,7 @@ async function getConn() {
 
 if (mode == "redis" && config.pingAllT)
     try {
-        (await getConn())!.ping();
-        (await getConn())!.ping()
+        await redisOp((c) => c!.ping())
     } catch (e) {
         logger(`conn ping error: ${e}`, "error")
     }
@@ -329,6 +328,24 @@ function logger(param: string, type?: string) {
 }
 
 const symmetricKey = Buffer.from(config.symmetricKey, "hex")
+
+async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
+    let lastErr: unknown
+    for (let i = 0; i < 6; i++) {
+        try {
+            const c = await getConn()
+            return await fn(c)
+        } catch (e: any) {
+            if (e?.message === 'Connection is closed.' || e?.code === 'NR_CLOSED') {
+                lastErr = e
+                await new Promise(r => setTimeout(r, 100 * (i + 1)))
+                continue
+            }
+            throw e
+        }
+    }
+    throw lastErr
+}
 
 const popperBuffer = async (key: string, connectionID: string, abrt: AbortController) => {
     let delay = 20
@@ -526,8 +543,8 @@ const server = net.createServer((socket) => {
                                         }
                                     } else if (mode == "redis") {
                                         logger("Real shit pack")
-                                        fuckQueue.add(async () => (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                    }else {
+                                        fuckQueue.add(async () => await redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))))
+                                    } else {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
                                             fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
@@ -555,7 +572,7 @@ const server = net.createServer((socket) => {
                                         const tagACK = cipherACK.getAuthTag()
                                         if (mode == "redis") {
                                             await rttQueue.add(() => rttObject.rtt = Date.now())
-                                            fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                            fuckQueue.add(async () => await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK]))))
                                         }
                                     }
                                 })
@@ -603,7 +620,7 @@ const server = net.createServer((socket) => {
                             logger("And done")
                         } else if (mode == "redis") {
                             logger(`This raggedy piece of shit inform${config.prefix}`)
-                            fuckQueue.add(async () => (await getConn())!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
+                            fuckQueue.add(async () => await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg]))))
                             logger("adwdadw")
                         } else {
                             const key = crypto.randomBytes(10).toString('hex')
@@ -632,7 +649,7 @@ const server = net.createServer((socket) => {
                                     const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                     const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                     const tagACK = cipherACK.getAuthTag()
-                                    fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                    fuckQueue.add(async () => await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK]))))
                                 }
                             }, 100)
                         }
@@ -664,9 +681,9 @@ const server = net.createServer((socket) => {
                                     clearInterval(inatervo!)
                                     clearImmediate(imedo)
                                     fuckQueue.add(async () => {
-                                        (await getConn())!.del(`ack,${connectionID}`);
-                                        (await getConn())!.del(`appserver,${connectionID}`);
-                                        (await getConn())!.del(`proxy,${connectionID}`)
+                                        redisOp((c) => c!.del(`ack,${connectionID}`))
+                                        redisOp((c) => c!.del(`proxy,${connectionID}`))
+                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
                                     })
                                     socket.end()
                                 }
@@ -711,9 +728,9 @@ const server = net.createServer((socket) => {
                                 } else if (mode == "redis") {
                                     logger("Writing shitoo")
                                     fuckQueue.add(async () => {
-                                        (await getConn())!.del(`ack,${connectionID}`);
-                                        (await getConn())!.del(`appserver,${connectionID}`);
-                                        (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                        redisOp((c) => c!.del(`ack,${connectionID}`))
+                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                        redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     })
                                 } else {
                                     try {
@@ -762,9 +779,9 @@ const server = net.createServer((socket) => {
                                 clearInterval(inatervo!)
                                 clearImmediate(imedo)
                                 fuckQueue.add(async () => {
-                                    (await getConn())!.del(`ack,${connectionID}`);
-                                    (await getConn())!.del(`appserver,${connectionID}`);
-                                    (await getConn())!.del(`proxy,${connectionID}`);
+                                    redisOp((c) => c!.del(`ack,${connectionID}`))
+                                    redisOp((c) => c!.del(`proxy,${connectionID}`))
+                                    redisOp((c) => c!.del(`appserver,${connectionID}`))
                                 })
                                 blconn!.disconnect(false)
                                 socket.end()
@@ -822,9 +839,12 @@ const server = net.createServer((socket) => {
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag();
-                                            (await getConn())!.del(`ack,${connectionID}`);
-                                            (await getConn())!.del(`appserver,${connectionID}`);
-                                            (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            fuckQueue.add(() => {
+                                                redisOp((c) => c!.del(`ack,${connectionID}`))
+                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                                redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            })
+
                                         }
                                         socket.end()
                                         break
@@ -872,9 +892,11 @@ const server = net.createServer((socket) => {
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag();
-                                            (await getConn())!.del(`ack,${connectionID}`);
-                                            (await getConn())!.del(`appserver,${connectionID}`);
-                                            (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            fuckQueue.add(() => {
+                                                redisOp((c) => c!.del(`ack,${connectionID}`))
+                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                                redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            })
                                         }
                                         socket.end()
                                         break
@@ -889,10 +911,11 @@ const server = net.createServer((socket) => {
                                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag();
-                                        (await getConn())!.del(`ack,${connectionID}`);
-                                        (await getConn())!.del(`appserver,${connectionID}`);
-                                        (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
-
+                                        fuckQueue.add(() => {
+                                            redisOp((c) => c!.del(`ack,${connectionID}`))
+                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                            redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        })
                                     } else if (mode == "s3") {
                                         try {
                                             if (config.minimalClient) {
@@ -949,8 +972,7 @@ const server = net.createServer((socket) => {
 if (mode == "redis" && config.pingAllT)
     setInterval(async () => {
         try {
-            (await getConn())!.ping();
-            (await getConn())!.ping()
+            redisOp((c) => c!.ping())
         } catch (e) {
             logger("gPinger: " + e, "info")
         }
