@@ -34,7 +34,6 @@ Sample config.json that should be in current directory you run the proxy client
     "hostname": "e.g cdn, your api destination",
     "logger": false,
     "delete": true,
-    "maxFuckInTime": 10000
 }
 ```
 
@@ -61,7 +60,6 @@ config.json sample for vpn server
     "concurrency": 2500, // how much a prefix can make callback (socket)
     "logger": false,
     "delete": false,
-    "maxFuckInTime": 10000
 }
 ```
 
