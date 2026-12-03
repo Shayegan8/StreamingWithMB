@@ -218,7 +218,6 @@ if (mode == "redis") {
 if (mode == "redis") {
     let intervQ = new PQueue({ concurrency: 1 })
     let time = crypto.randomInt(60000) % 30000 + 30001
-    let newACK: Redis | null
     let newConn: Redis | null
     logger("Time: " + time)
     setInterval(async () => {
@@ -226,17 +225,6 @@ if (mode == "redis") {
         intervQ.add(async () => {
             logger("WITHIN THE BLOCK")
             if (config.tls == "")
-                newACK = new Redis(config.connstring, {
-                    maxRetriesPerRequest: null,
-                    keepAlive: 10000
-                })
-            else
-                newACK = new Redis(config.connstring, {
-                    maxRetriesPerRequest: null,
-                    keepAlive: 10000,
-                    tls: { servername: config.tls }
-                })
-            if (config.tls == "")
                 newConn = new Redis(config.connstring, {
                     maxRetriesPerRequest: null,
                     keepAlive: 10000
@@ -247,24 +235,8 @@ if (mode == "redis") {
                     keepAlive: 10000,
                     tls: { servername: config.tls }
                 })
-            const newACKB = await new Promise<any>((resolve) => {
-                newACK!.on('ready', () => resolve(false))
-                newACK!.on('error', (e) => resolve(e))
-            })
-            if (newACKB) {
-                logger("Connectivity issue", "error")
-                console.log(newACKB as any)
-                exit(1)
-            }
-            const newConnB = await new Promise<any>((resolve) => {
-                newConn!.on('ready', () => resolve(false))
-                newConn!.on('error', (e) => resolve(e))
-            })
-            if (newConnB) {
-                logger("Connectivity issue", "error")
-                console.log(newConn as any)
-                exit(1)
-            }
+            if (newConn.status != "ready")
+                await newConn.ping()
             logger("DOOne?")
         })
     }, time - 3000)
