@@ -611,20 +611,18 @@ if (mode == "http") {
 
     let conn: Redis | null
     if (mode != 's3') {
-        conn = new Redis(config.connstring, {
-            maxRetriesPerRequest: null,
-            keepAlive: 10000,
-            tls: config.tls == "" ? {} : { servername: config.tls }
-        })
-        conn!.on('end', () => {
-            logger("Lemme see thi happens or not conn")
-            conn!.disconnect()
+        if (config.tls == "")
+            conn = new Redis(config.connstring, {
+                maxRetriesPerRequest: null,
+                keepAlive: 10000
+            })
+        else
             conn = new Redis(config.connstring, {
                 maxRetriesPerRequest: null,
                 keepAlive: 10000,
-                tls: config.tls == "" ? {} : { servername: config.tls }
+                tls: { servername: config.tls }
             })
-        })
+
     }
     if (mode != "s3" && config.pingAllT)
         try {
@@ -721,37 +719,33 @@ if (mode == "http") {
             try {
                 let blconn1: Redis | null
                 if (mode != "s3") {
-                    blconn1 = new Redis(config.connstring, {
-                        maxRetriesPerRequest: null,
-                        keepAlive: 10000,
-                        tls: config.tls == "" ? {} : { servername: config.tls }
-                    })
-                    blconn1.on('end', () => {
-                        logger("Lemme see thi happens or not blconn1")
-                        blconn1!.disconnect()
+                    if (config.tls == "")
+                        blconn1 = new Redis(config.connstring, {
+                            maxRetriesPerRequest: null,
+                            keepAlive: 10000
+                        })
+                    else
                         blconn1 = new Redis(config.connstring, {
                             maxRetriesPerRequest: null,
                             keepAlive: 10000,
-                            tls: config.tls == "" ? {} : { servername: config.tls }
+                            tls: { servername: config.tls }
                         })
-                    })
+
                 }
                 let ackconn: Redis | null
                 if (mode != "s3") {
-                    ackconn = new Redis(config.connstring, {
-                        maxRetriesPerRequest: null,
-                        keepAlive: 10000,
-                        tls: config.tls == "" ? {} : { servername: config.tls }
-                    })
-                    ackconn.on('end', () => {
-                        logger("Lemme see thi happens or not ackconn")
-                        ackconn!.disconnect()
+                    if (config.tls == "")
+                        ackconn = new Redis(config.connstring, {
+                            maxRetriesPerRequest: null,
+                            keepAlive: 10000
+                        })
+                    else
                         ackconn = new Redis(config.connstring, {
                             maxRetriesPerRequest: null,
                             keepAlive: 10000,
-                            tls: config.tls == "" ? {} : { servername: config.tls }
+                            tls: { servername: config.tls }
                         })
-                    })
+
                 }
 
                 if (mode != "s3" && config.pingAllT)
@@ -821,6 +815,7 @@ if (mode == "http") {
                         break
                     }
                     logger("After match, the version being used " + inSeq)
+                    let realMsg: Buffer
                     if (mode == "redis") {
                         const extractIv = request!.subarray(0, 12)
                         const tag = request!.subarray(12, 28)
@@ -840,10 +835,8 @@ if (mode == "http") {
                             ackconn!.quit().catch(() => { })
                             break
                         }
-                    }
-
-                    let realMsg: Buffer
-                    if (mode == "s3") {
+                        realMsg = decryptedChunk
+                    } else if (mode == "s3") {
                         logger("Ok this is")
                         const newVersion = request.subarray(0, 10)
                         inSeq = newVersion.toString('hex')
@@ -851,7 +844,7 @@ if (mode == "http") {
                     }
 
                     let buffered: Uint8Array<ArrayBufferLike> | undefined
-                    if (mode != "s3") {
+                    if (mode == "redis") {
                         buffered = (await ackconn!.brpopBuffer(`ack,${connectionID}`, 0))?.[1]
                         if (!buffered) {
                             logger("Buffered issue")
@@ -895,7 +888,9 @@ if (mode == "http") {
                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                             const tag = cipher.getAuthTag()
                             if (mode != "s3") {
+                                logger("This shit")
                                 await conn!.lpush(`appserver,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                logger("Got fucking done")
                             } else {
                                 logger("Ok before of this portion!")
                                 try {
@@ -931,7 +926,6 @@ if (mode == "http") {
                                 ackconn!.quit().catch(() => { })
                                 sockets.delete(connectionID)
                             } else {
-
                                 aborti.abort()
                             }
                         })
@@ -964,7 +958,7 @@ if (mode == "http") {
                             break
                         }
 
-                        sockets.get(connectionID)?.socket?.write(mode == "s3" ? realMsg! : request)
+                        sockets.get(connectionID)?.socket?.write(realMsg!)
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
                         let pqueue = new PQueue({ concurrency: 1 })
@@ -997,7 +991,7 @@ if (mode == "http") {
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
-                                            logger("YOU MEAN IM PUSHING TO THIS ASSHOLE?")
+                                            logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
                                             await conn!.lpush(`appserver,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
                                         } else {
                                             try {
@@ -1072,7 +1066,7 @@ if (mode == "http") {
                         })
                         // notify the proxy appserver dont sends data anymore (half close)
                     } else
-                        sockets.get(connectionID)?.socket?.write(mode == "s3" ? realMsg! : request)
+                        sockets.get(connectionID)?.socket?.write(realMsg!)
                 }
             } catch (e) {
             }
@@ -1086,25 +1080,24 @@ if (mode == "http") {
         performingQueues.push(new PQueue({ concurrency: config.concurrency }))
     const promisePool = new PQueue({ concurrency: 1000 })
     setImmediate(async () => {
-        if (mode != "s3") {
+        if (mode == "redis") {
             for (let i = 0; i < allowedPrefixes.length; i++) {
                 setImmediate(async () => {
-                    let blconn = new Redis(config.connstring, {
-                        maxRetriesPerRequest: null,
-                        keepAlive: 10000,
-                        tls: config.tls == "" ? {} : { servername: config.tls }
-                    })
-                    blconn!.on('end', () => {
-                        logger("Lemme see thi happens or not conn")
-                        blconn!.disconnect()
+                    let blconn: Redis | null
+                    if (config.tls == "")
+                        blconn = new Redis(config.connstring, {
+                            maxRetriesPerRequest: null,
+                            keepAlive: 10000
+                        })
+                    else
                         blconn = new Redis(config.connstring, {
                             maxRetriesPerRequest: null,
                             keepAlive: 10000,
-                            tls: config.tls == "" ? {} : { servername: config.tls }
+                            tls: { servername: config.tls }
                         })
-                    })
 
-                    if (mode != "s3" && config.pingAllT)
+
+                    if (config.pingAllT)
                         setInterval(async () => {
                             try {
                                 await blconn.ping()
@@ -1113,8 +1106,9 @@ if (mode == "http") {
                         }, 10000)
                     try {
                         while (true) {
-                            logger("SOMEHOW?")
+                            logger(`SOMEHOW? inform${allowedPrefixes[i]}`)
                             const payload = await blconn.brpopBuffer(`inform${allowedPrefixes[i]}`, 0)
+                            logger("After sex?")
                             callback(payload?.[1]!)
                         }
                     } catch (e) {
