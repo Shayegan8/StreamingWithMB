@@ -107,9 +107,6 @@ async function readBlocking(sock: net.Socket, timeoutMs: number, buffass: Buffer
     })
 }
 
-const fuckQueue = new PQueue({ concurrency: config.maxFuckInTime })
-
-
 if (mode == "http") {
     const serverQ = new PQueue({ concurrency: 1 })
     const server = http.createServer(async (req, resp) => {
@@ -621,19 +618,15 @@ if (mode == "http") {
                 if (ctl.signal.aborted) {
                     logger("Freeing memory")
                     sockets.delete(connectionID)
-                    fuckQueue.add(() => {
-                        if (config.minimalClient)
-                            sclient.putObject(`dead/${connectionID}`, "0")
-                        else
-                            fuckQueue.add(() => {
-                                s3.send(new PutObjectCommand({
-                                    Bucket: bucketName,
-                                    Key: `dead/${connectionID}`,
-                                    ACL: 'private',
-                                    Body: "0",
-                                }))
-                            })
-                    })
+                    if (config.minimalClient)
+                        sclient.putObject(`dead/${connectionID}`, "0")
+                    else
+                        s3.send(new PutObjectCommand({
+                            Bucket: bucketName,
+                            Key: `dead/${connectionID}`,
+                            ACL: 'private',
+                            Body: "0",
+                        }))
                     break
                 }
                 logger("he?")
@@ -655,19 +648,15 @@ if (mode == "http") {
                 if (!Buffer.from('end', 'binary').compare(realMsg)) {
                     logger("here/////")
                     sockets.delete(connectionID)
-                    fuckQueue.add(() => {
-                        if (config.minimalClient)
-                            sclient.putObject(`dead/${connectionID}`, "0")
-                        else
-                            fuckQueue.add(() => {
-                                s3.send(new PutObjectCommand({
-                                    Bucket: bucketName,
-                                    Key: `dead/${connectionID}`,
-                                    ACL: 'private',
-                                    Body: "0",
-                                }))
-                            })
-                    })
+                    if (config.minimalClient)
+                        sclient.putObject(`dead/${connectionID}`, "0")
+                    else
+                        s3.send(new PutObjectCommand({
+                            Bucket: bucketName,
+                            Key: `dead/${connectionID}`,
+                            ACL: 'private',
+                            Body: "0",
+                        }))
                     ctl.abort()
                     break
                 }
@@ -777,19 +766,15 @@ if (mode == "http") {
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
                         } else {
-                            fuckQueue.add(() => {
-                                if (config.minimalClient)
-                                    sclient.putObject(`dead/${connectionID}`, "0")
-                                else
-                                    fuckQueue.add(() => {
-                                        s3.send(new PutObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: `dead/${connectionID}`,
-                                            ACL: 'private',
-                                            Body: "0",
-                                        }))
-                                    })
-                            })
+                            if (config.minimalClient)
+                                sclient.putObject(`dead/${connectionID}`, "0")
+                            else
+                                s3.send(new PutObjectCommand({
+                                    Bucket: bucketName,
+                                    Key: `dead/${connectionID}`,
+                                    ACL: 'private',
+                                    Body: "0",
+                                }))
                         }
                         break
                     }
@@ -1132,7 +1117,7 @@ if (mode == "http") {
                                         logger("OK HERE!" + key)
                                         const daljerk = await sclient.getObject(key)
                                         logger("OK so now this means we really have the shit out of it")
-                                        fuckQueue.add(async () => callback(new Uint8Array(await daljerk.arrayBuffer())))
+                                        callback(new Uint8Array(await daljerk.arrayBuffer()))
                                     } catch (e) {
                                         logger("Bad batch " + e)
                                     }
