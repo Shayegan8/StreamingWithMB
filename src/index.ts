@@ -200,18 +200,19 @@ if (config.delete && mode == "s3") {
 const bucketName = config.bucket
 
 let conn: Redis | null
-let ack: Redis | null
 if (mode == "redis") {
-    conn = new Redis(config.connstring, {
-        maxRetriesPerRequest: null,
-        keepAlive: 10000,
-        tls: config.tls == "" ? {} : { servername: config.tls }
-    })
-    ack = new Redis(config.connstring, {
-        maxRetriesPerRequest: null,
-        keepAlive: 10000,
-        tls: config.tls == "" ? {} : { servername: config.tls }
-    })
+    if (config.tls == "") {
+        conn = new Redis(config.connstring, {
+            maxRetriesPerRequest: null,
+            keepAlive: 10000
+        })
+    } else {
+        conn = new Redis(config.connstring, {
+            maxRetriesPerRequest: null,
+            keepAlive: 10000,
+            tls: { servername: config.tls }
+        })
+    }
 }
 
 if (mode == "redis") {
@@ -219,18 +220,33 @@ if (mode == "redis") {
     let time = crypto.randomInt(60000) % 30000 + 30001
     let newACK: Redis | null
     let newConn: Redis | null
+    logger("Time: " + time)
     setInterval(async () => {
+        logger("ATTENTION! PRE CREATING CONNECTION")
         intervQ.add(async () => {
-            newACK = new Redis(config.connstring, {
-                maxRetriesPerRequest: null,
-                keepAlive: 10000,
-                tls: config.tls == "" ? {} : { servername: config.tls }
-            })
-            newConn = new Redis(config.connstring, {
-                maxRetriesPerRequest: null,
-                keepAlive: 10000,
-                tls: config.tls == "" ? {} : { servername: config.tls }
-            })
+            logger("WITHIN THE BLOCK")
+            if (config.tls == "")
+                newACK = new Redis(config.connstring, {
+                    maxRetriesPerRequest: null,
+                    keepAlive: 10000
+                })
+            else
+                newACK = new Redis(config.connstring, {
+                    maxRetriesPerRequest: null,
+                    keepAlive: 10000,
+                    tls: { servername: config.tls }
+                })
+            if (config.tls == "")
+                newConn = new Redis(config.connstring, {
+                    maxRetriesPerRequest: null,
+                    keepAlive: 10000
+                })
+            else
+                newConn = new Redis(config.connstring, {
+                    maxRetriesPerRequest: null,
+                    keepAlive: 10000,
+                    tls: { servername: config.tls }
+                })
             const newACKB = await new Promise<any>((resolve) => {
                 newACK!.on('ready', () => resolve(false))
                 newACK!.on('error', (e) => resolve(e))
@@ -249,48 +265,34 @@ if (mode == "redis") {
                 console.log(newConn as any)
                 exit(1)
             }
+            logger("DOOne?")
         })
     }, time - 3000)
     setInterval(async () => {
+        logger("ATTENTION! QUITING AND ASSIGNMENT")
         intervQ.add(() => {
-            ack?.quit()
+            logger("WITHIN BLOCK 2")
             conn?.quit()
-            ack = new Redis(config.connstring, {
-                maxRetriesPerRequest: null,
-                keepAlive: 10000,
-                tls: config.tls == "" ? {} : { servername: config.tls }
-            })
-            conn = new Redis(config.connstring, {
-                maxRetriesPerRequest: null,
-                keepAlive: 10000,
-                tls: config.tls == "" ? {} : { servername: config.tls }
-            })
+            if (config.tls == "")
+                conn = new Redis(config.connstring, {
+                    maxRetriesPerRequest: null,
+                    keepAlive: 10000
+                })
+            else
+                conn = new Redis(config.connstring, {
+                    maxRetriesPerRequest: null,
+                    keepAlive: 10000,
+                    tls: { servername: config.tls }
+                })
         })
         time = crypto.randomInt(60000) % 30000 + 30001
     }, time)
 }
 
-async function getACK() {
-    try {
-        const ackB = await new Promise<any>((resolve) => {
-            ack!.on('ready', () => resolve(false))
-            ack!.on('error', (e) => resolve(e))
-        })
-        if (ackB) {
-            logger("Connectivity issue", "error")
-            console.log(ackB as any)
-            exit(1)
-        }
-        return ack
-    } catch (e) {
-        logger("Null problem retrying", "error")
-        await new Promise((resolve) => setTimeout(resolve, 200))
-        return getACK()
-    }
-}
-
 async function getConn() {
     try {
+        if (conn?.status == "ready")
+            return conn
         const connB = await new Promise<any>((resolve) => {
             conn!.on('ready', () => resolve(false))
             conn!.on('error', (e) => resolve(e))
@@ -522,16 +524,17 @@ const server = net.createServer((socket) => {
                                             }
 
                                         }
-                                    } else if (mode == "redis")
-                                        fuckQueue.add(async () => (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                    else {
+                                    } else if (mode == "redis") {
+                                        logger("Real shit pack")
+                                        await fuckQueue.add(async () => (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    }else {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
-                                            fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                            await fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                                             }))
                                         else
-                                            fuckQueue.add(() => s3g.send(new PutObjectCommand({
+                                            await fuckQueue.add(() => s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxy,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
@@ -552,7 +555,7 @@ const server = net.createServer((socket) => {
                                         const tagACK = cipherACK.getAuthTag()
                                         if (mode == "redis") {
                                             await rttQueue.add(() => rttObject.rtt = Date.now())
-                                            fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                            await fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                         }
                                     }
                                 })
@@ -598,9 +601,11 @@ const server = net.createServer((socket) => {
                                 req.end()
                             })
                             logger("And done")
-                        } else if (mode == "redis")
+                        } else if (mode == "redis") {
+                            logger(`This raggedy piece of shit inform${config.prefix}`)
                             fuckQueue.add(async () => (await getConn())!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
-                        else {
+                            logger("adwdadw")
+                        } else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
                                 fuckQueue.add(() => sclient.putObject(`informs/${key}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
@@ -635,11 +640,17 @@ const server = net.createServer((socket) => {
 
                         const ctl = new AbortController()
                         if (mode == "redis") {
-                            blconn = new Redis(config.connstring, {
-                                maxRetriesPerRequest: null,
-                                keepAlive: 10000,
-                                tls: config.tls == "" ? {} : { servername: config.tls }
-                            })
+                            if (config.tls == "")
+                                blconn = new Redis(config.connstring, {
+                                    maxRetriesPerRequest: null,
+                                    keepAlive: 10000
+                                })
+                            else
+                                blconn = new Redis(config.connstring, {
+                                    maxRetriesPerRequest: null,
+                                    keepAlive: 10000,
+                                    tls: { servername: config.tls }
+                                })
                         }
 
                         let pinger: NodeJS.Timeout | null
@@ -698,6 +709,7 @@ const server = net.createServer((socket) => {
                                     req.write(shit)
                                     req.end()
                                 } else if (mode == "redis") {
+                                    logger("Writing shitoo")
                                     fuckQueue.add(async () => {
                                         (await getConn())!.del(`ack,${connectionID}`);
                                         (await getConn())!.del(`appserver,${connectionID}`);
@@ -764,8 +776,12 @@ const server = net.createServer((socket) => {
                             while (!ctl.signal.aborted) {
                                 try {
                                     let response: ArrayBuffer | Uint8Array<ArrayBufferLike> | undefined
-                                    if (blconn)
+                                    logger("This loop ")
+                                    if (blconn) {
+                                        logger("Waiting")
                                         response = (await blconn.brpopBuffer(`appserver,${connectionID}`, 0))?.[1]
+                                        logger("Unwait")
+                                    }
                                     else if (mode == "s3")
                                         response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl)
                                     else { // https -> http
