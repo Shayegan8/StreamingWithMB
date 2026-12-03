@@ -200,40 +200,119 @@ if (config.delete && mode == "s3") {
 const bucketName = config.bucket
 
 let conn: Redis | null
+let ack: Redis | null
 if (mode == "redis") {
     conn = new Redis(config.connstring, {
         maxRetriesPerRequest: null,
         keepAlive: 10000,
         tls: config.tls == "" ? {} : { servername: config.tls }
     })
-    conn!.on('end', () => {
-        conn!.disconnect()
-        conn = new Redis(config.connstring, {
-            maxRetriesPerRequest: null,
-            keepAlive: 10000,
-            tls: config.tls == "" ? {} : { servername: config.tls }
-        })
+    ack = new Redis(config.connstring, {
+        maxRetriesPerRequest: null,
+        keepAlive: 10000,
+        tls: config.tls == "" ? {} : { servername: config.tls }
     })
 }
 
-let ack: Redis | null
-if (mode == "redis")
-    if (config.tls == "")
-        ack = new Redis(config.connstring, {
-            maxRetriesPerRequest: null,
-            keepAlive: 10000,
+if (mode == "redis") {
+    let intervQ = new PQueue({ concurrency: 1 })
+    let time = crypto.randomInt(60000) % 30000 + 30001
+    let newACK: Redis | null
+    let newConn: Redis | null
+    setInterval(async () => {
+        intervQ.add(async () => {
+            newACK = new Redis(config.connstring, {
+                maxRetriesPerRequest: null,
+                keepAlive: 10000,
+                tls: config.tls == "" ? {} : { servername: config.tls }
+            })
+            newConn = new Redis(config.connstring, {
+                maxRetriesPerRequest: null,
+                keepAlive: 10000,
+                tls: config.tls == "" ? {} : { servername: config.tls }
+            })
+            const newACKB = await new Promise<any>((resolve) => {
+                newACK!.on('ready', () => resolve(false))
+                newACK!.on('error', (e) => resolve(e))
+            })
+            if (newACKB) {
+                logger("Connectivity issue", "error")
+                console.log(newACKB as any)
+                exit(1)
+            }
+            const newConnB = await new Promise<any>((resolve) => {
+                newConn!.on('ready', () => resolve(false))
+                newConn!.on('error', (e) => resolve(e))
+            })
+            if (newConnB) {
+                logger("Connectivity issue", "error")
+                console.log(newConn as any)
+                exit(1)
+            }
         })
-    else
-        ack = new Redis(config.connstring, {
-            maxRetriesPerRequest: null,
-            keepAlive: 10000,
-            tls: { servername: config.tls }
+    }, time - 3000)
+    setInterval(async () => {
+        intervQ.add(() => {
+            ack?.quit()
+            conn?.quit()
+            ack = new Redis(config.connstring, {
+                maxRetriesPerRequest: null,
+                keepAlive: 10000,
+                tls: config.tls == "" ? {} : { servername: config.tls }
+            })
+            conn = new Redis(config.connstring, {
+                maxRetriesPerRequest: null,
+                keepAlive: 10000,
+                tls: config.tls == "" ? {} : { servername: config.tls }
+            })
         })
+        time = crypto.randomInt(60000) % 30000 + 30001
+    }, time)
+}
+
+async function getACK() {
+    try {
+        const ackB = await new Promise<any>((resolve) => {
+            ack!.on('ready', () => resolve(false))
+            ack!.on('error', (e) => resolve(e))
+        })
+        if (ackB) {
+            logger("Connectivity issue", "error")
+            console.log(ackB as any)
+            exit(1)
+        }
+        return ack
+    } catch (e) {
+        logger("Null problem retrying", "error")
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        return getACK()
+    }
+}
+
+async function getConn() {
+    try {
+        const connB = await new Promise<any>((resolve) => {
+            conn!.on('ready', () => resolve(false))
+            conn!.on('error', (e) => resolve(e))
+        })
+        if (connB) {
+            logger("Connectivity issue", "error")
+            console.log(connB as any)
+            exit(1)
+        }
+        return conn
+    } catch (e) {
+        logger("Null problem retrying", "error")
+        await new Promise((resolve) => setTimeout(resolve))
+        return getConn()
+    }
+}
+
 
 if (mode == "redis" && config.pingAllT)
     try {
-        await conn!.ping()
-        await ack!.ping()
+        (await getConn())!.ping();
+        (await getConn())!.ping()
     } catch (e) {
         logger(`conn ping error: ${e}`, "error")
     }
@@ -444,7 +523,7 @@ const server = net.createServer((socket) => {
 
                                         }
                                     } else if (mode == "redis")
-                                        fuckQueue.add(() => conn!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        fuckQueue.add(async () => (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     else {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
@@ -473,7 +552,7 @@ const server = net.createServer((socket) => {
                                         const tagACK = cipherACK.getAuthTag()
                                         if (mode == "redis") {
                                             await rttQueue.add(() => rttObject.rtt = Date.now())
-                                            fuckQueue.add(() => conn!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                            fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                         }
                                     }
                                 })
@@ -520,7 +599,7 @@ const server = net.createServer((socket) => {
                             })
                             logger("And done")
                         } else if (mode == "redis")
-                            fuckQueue.add(() => conn!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
+                            fuckQueue.add(async () => (await getConn())!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
                         else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
@@ -548,7 +627,7 @@ const server = net.createServer((socket) => {
                                     const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                     const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                     const tagACK = cipherACK.getAuthTag()
-                                    fuckQueue.add(() => conn!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                    fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                 }
                             }, 100)
                         }
@@ -560,15 +639,6 @@ const server = net.createServer((socket) => {
                                 maxRetriesPerRequest: null,
                                 keepAlive: 10000,
                                 tls: config.tls == "" ? {} : { servername: config.tls }
-                            })
-                            blconn!.on('end', () => {
-                                logger("Lemme see thi happens or not conn")
-                                conn!.disconnect()
-                                conn = new Redis(config.connstring, {
-                                    maxRetriesPerRequest: null,
-                                    keepAlive: 10000,
-                                    tls: config.tls == "" ? {} : { servername: config.tls }
-                                })
                             })
                         }
 
@@ -582,10 +652,10 @@ const server = net.createServer((socket) => {
                                     clearInterval(pinger!)
                                     clearInterval(inatervo!)
                                     clearImmediate(imedo)
-                                    fuckQueue.add(() => {
-                                        conn!.del(`ack,${connectionID}`)
-                                        conn!.del(`appserver,${connectionID}`)
-                                        conn!.del(`proxy,${connectionID}`)
+                                    fuckQueue.add(async () => {
+                                        (await getConn())!.del(`ack,${connectionID}`);
+                                        (await getConn())!.del(`appserver,${connectionID}`);
+                                        (await getConn())!.del(`proxy,${connectionID}`)
                                     })
                                     socket.end()
                                 }
@@ -628,10 +698,10 @@ const server = net.createServer((socket) => {
                                     req.write(shit)
                                     req.end()
                                 } else if (mode == "redis") {
-                                    fuckQueue.add(() => {
-                                        conn!.del(`ack,${connectionID}`)
-                                        conn!.del(`appserver,${connectionID}`)
-                                        conn!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                    fuckQueue.add(async () => {
+                                        (await getConn())!.del(`ack,${connectionID}`);
+                                        (await getConn())!.del(`appserver,${connectionID}`);
+                                        (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
                                     })
                                 } else {
                                     try {
@@ -679,10 +749,10 @@ const server = net.createServer((socket) => {
                                 clearInterval(pinger!)
                                 clearInterval(inatervo!)
                                 clearImmediate(imedo)
-                                fuckQueue.add(() => {
-                                    conn!.del(`ack,${connectionID}`)
-                                    conn!.del(`appserver,${connectionID}`)
-                                    conn!.del(`proxy,${connectionID}`)
+                                fuckQueue.add(async () => {
+                                    (await getConn())!.del(`ack,${connectionID}`);
+                                    (await getConn())!.del(`appserver,${connectionID}`);
+                                    (await getConn())!.del(`proxy,${connectionID}`);
                                 })
                                 blconn!.disconnect(false)
                                 socket.end()
@@ -735,12 +805,10 @@ const server = net.createServer((socket) => {
                                             const iv = crypto.randomBytes(12)
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag()
-                                            if (conn) {
-                                                conn.del(`ack,${connectionID}`)
-                                                conn.del(`appserver,${connectionID}`)
-                                                await conn.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                            }
+                                            const tag = cipher.getAuthTag();
+                                            (await getConn())!.del(`ack,${connectionID}`);
+                                            (await getConn())!.del(`appserver,${connectionID}`);
+                                            (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
                                         }
                                         socket.end()
                                         break
@@ -787,12 +855,10 @@ const server = net.createServer((socket) => {
                                             const iv = crypto.randomBytes(12)
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag()
-                                            if (conn) {
-                                                conn.del(`ack,${connectionID}`)
-                                                conn.del(`appserver,${connectionID}`)
-                                                await conn.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                            }
+                                            const tag = cipher.getAuthTag();
+                                            (await getConn())!.del(`ack,${connectionID}`);
+                                            (await getConn())!.del(`appserver,${connectionID}`);
+                                            (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
                                         }
                                         socket.end()
                                         break
@@ -806,12 +872,11 @@ const server = net.createServer((socket) => {
                                         const iv = crypto.randomBytes(12)
                                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                        const tag = cipher.getAuthTag()
-                                        if (conn) {
-                                            conn.del(`ack,${connectionID}`)
-                                            conn.del(`appserver,${connectionID}`)
-                                            await conn.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                        }
+                                        const tag = cipher.getAuthTag();
+                                        (await getConn())!.del(`ack,${connectionID}`);
+                                        (await getConn())!.del(`appserver,${connectionID}`);
+                                        (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+
                                     } else if (mode == "s3") {
                                         try {
                                             if (config.minimalClient) {
@@ -868,8 +933,8 @@ const server = net.createServer((socket) => {
 if (mode == "redis" && config.pingAllT)
     setInterval(async () => {
         try {
-            await conn!.ping()
-            await ack!.ping()
+            (await getConn())!.ping();
+            (await getConn())!.ping()
         } catch (e) {
             logger("gPinger: " + e, "info")
         }
