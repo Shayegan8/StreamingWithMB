@@ -526,15 +526,15 @@ const server = net.createServer((socket) => {
                                         }
                                     } else if (mode == "redis") {
                                         logger("Real shit pack")
-                                        await fuckQueue.add(async () => (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        fuckQueue.add(async () => (await getConn())!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     }else {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
-                                            await fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                            fuckQueue.add(() => sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                                             }))
                                         else
-                                            await fuckQueue.add(() => s3g.send(new PutObjectCommand({
+                                            fuckQueue.add(() => s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxy,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
@@ -555,7 +555,7 @@ const server = net.createServer((socket) => {
                                         const tagACK = cipherACK.getAuthTag()
                                         if (mode == "redis") {
                                             await rttQueue.add(() => rttObject.rtt = Date.now())
-                                            await fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                            fuckQueue.add(async () => (await getConn())!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
                                         }
                                     }
                                 })

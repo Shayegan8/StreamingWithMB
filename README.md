@@ -94,4 +94,3 @@ MAYBE i add a mechanism that you can use both s3 and redis, like sending your ch
 
 TODO:
 - Iv shouldn't be just random, if provider changes chunks in message buses or even cdn fucks with it they can alert connections
-- Redis connections should be recreated like about every 3-5 minute (randomly selected) like we have a redis connection 1m or 30s before destruction of it we open new redis connection and make everyone use this, but why? because it will look more like https because without this the connection is alive like about hours and its abnormal, port 443 helps too
