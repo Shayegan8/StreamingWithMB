@@ -6,14 +6,13 @@ import PQueue from 'p-queue'
 import config from "../config.json" with {type: 'json'}
 import { S3Client as S3Light } from '@bradenmacdonald/s3-lite-client'
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
-import https from 'https'
 import http from 'http'
-import { buildQueryString } from '@smithy/querystring-builder';
-import { Impit } from 'impit';
-import { Readable } from 'stream';
-import { HttpResponse } from '@smithy/protocol-http';
-import tls from 'node:tls';
-const origFetch = globalThis.fetch;
+import { buildQueryString } from '@smithy/querystring-builder'
+import { Impit } from 'impit'
+import { Readable } from 'stream'
+import { HttpResponse } from '@smithy/protocol-http'
+import tls from 'node:tls'
+const origFetch = globalThis.fetch
 
 async function toBytes(body: unknown): Promise<Uint8Array | string | undefined> {
     if (body == null) return undefined
@@ -32,7 +31,6 @@ async function toBytes(body: unknown): Promise<Uint8Array | string | undefined> 
         const chunks: Buffer[] = []
         for await (const chunk of body as AsyncIterable<Uint8Array>)
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-
         return Buffer.concat(chunks)
     }
     throw new Error(`Unsupported body type: ${Object.prototype.toString.call(body)}`)
@@ -41,6 +39,7 @@ async function toBytes(body: unknown): Promise<Uint8Array | string | undefined> 
 globalThis.fetch = (async (input: any, init: any = {}) => {
     const isReq = input instanceof Request
     const url = isReq ? input.url : typeof input === 'string' ? input : String(input)
+
     if (!url.includes('s3.lexoya.com'))
         return origFetch(input, init)
 
@@ -50,32 +49,37 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     const srcHeaders = init.headers ?? (isReq ? input.headers : undefined)
     if (srcHeaders) {
         const entries = srcHeaders instanceof Headers ? srcHeaders.entries() : Object.entries(srcHeaders)
-        for (const [k, v] of entries) headers[k] = v as string;
+        for (const [k, v] of entries) headers[k] = v as string
     }
 
-    const rawBody = init.body !== undefined ? init.body : isReq ? input.body : undefined;
+    const rawBody = init.body !== undefined ? init.body : isReq ? input.body : undefined
     const bodyBytes = rawBody != null
         ? await toBytes(rawBody)
         : isReq && method !== 'GET' && method !== 'HEAD'
             ? await toBytes(await input.arrayBuffer())
-            : undefined;
+            : undefined
 
     // Remove whatever length header the caller set, then set the REAL one
     // from the bytes we're actually about to send — never just delete it.
     for (const k of Object.keys(headers)) {
-        if (k.toLowerCase() === 'content-length') delete headers[k];
+        if (k.toLowerCase() === 'content-length') delete headers[k]
     }
-    if (bodyBytes != null) {
-        const len = typeof bodyBytes === 'string'
-            ? Buffer.byteLength(bodyBytes)
-            : bodyBytes.length;
-        headers['content-length'] = String(len);
+
+    let plainBody: Uint8Array | string | undefined = bodyBytes
+    if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer)) {
+        // Strip Buffer's prototype, hand impit a bare Uint8Array over the same memory
+        plainBody = new Uint8Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)
     }
 
     try {
-        const res = await impit.fetch(url, { method, headers, body: bodyBytes as any })
+        console.log('S3 PUT ATTEMPT', method, url, {
+            headers, // no content-length here now
+            bodyLen: typeof plainBody === 'string' ? Buffer.byteLength(plainBody) : plainBody?.length,
+        })
+
+        const res = await impit.fetch(url, { method, headers, body: plainBody as any })
         if (!res.ok)
-            console.error('S3 FETCH FAILED', method, url, res.status, await res.clone().text())
+            console.error(`${typeof bodyBytes === 'string' ? Buffer.byteLength(bodyBytes) : bodyBytes?.length} S3 FETCH FAILED`, method, url, res.status, await res.clone().text())
         return res
     } catch (err) {
         console.error('S3 FETCH THREW', method, url, err)
@@ -85,51 +89,50 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 
 const origConnect = tls.connect;
 (tls as any).connect = function (this: any, ...args: any[]) {
-    const opts = typeof args[0] === 'object' ? args[0] : (args[1] ?? {});
-    const host = String(opts.servername ?? opts.host ?? '');
-    if (host.includes('lexoya')) {
-        console.log('NODE TLS CONNECT →', host, '\n', new Error().stack);
-    }
-    return origConnect.apply(this, args as any);
-};
+    const opts = typeof args[0] === 'object' ? args[0] : (args[1] ?? {})
+    const host = String(opts.servername ?? opts.host ?? '')
+    if (host.includes('lexoya'))
+        console.log('NODE TLS CONNECT →', host, '\n', new Error().stack)
+    return origConnect.apply(this, args as any)
+}
 
 const mode = config.mode
-const impit = new Impit({ browser: 'chrome' });
+const impit = new Impit({ browser: 'chrome' })
 
 class ImpitHandler {
-    metadata = { handlerProtocol: 'http/1.1' };
+    metadata = { handlerProtocol: 'http/1.1' }
 
     async handle(request: any): Promise<{ response: HttpResponse }> {
-        const { protocol, hostname, port, path, query, method, headers, body } = request;
+        const { protocol, hostname, port, path, query, method, headers, body } = request
 
         // Use the SDK's own query builder so the encoding matches what it signed
-        const qs = buildQueryString(query ?? {});
-        const url = `${protocol}//${hostname}${port ? `:${port}` : ''}${path}${qs ? `?${qs}` : ''}`;
+        const qs = buildQueryString(query ?? {})
+        const url = `${protocol}//${hostname}${port ? `:${port}` : ''}${path}${qs ? `?${qs}` : ''}`
 
         // Keep only the headers that were signed (plus Authorization), so SDK-only
         // headers like user-agent don't leak. Let impit set Host/Content-Length/etc.
-        const signedList: string[] = (headers.authorization?.match(/SignedHeaders=([^,]+)/)?.[1] ?? '').split(';');
-        const out: Record<string, string> = {};
+        const signedList: string[] = (headers.authorization?.match(/SignedHeaders=([^,]+)/)?.[1] ?? '').split(';')
+        const out: Record<string, string> = {}
         for (const [k, v] of Object.entries<string>(headers)) {
-            const lk = k.toLowerCase();
-            if (lk === 'host' || lk === 'content-length') continue;
-            if (lk === 'authorization' || signedList.includes(lk)) out[k] = v;
+            const lk = k.toLowerCase()
+            if (lk === 'host' || lk === 'content-length') continue
+            if (lk === 'authorization' || signedList.includes(lk)) out[k] = v
         }
 
         // Body can be string, Uint8Array or a stream
-        let payload: string | Uint8Array | undefined = body;
-        if (body && typeof body !== 'string' && !(body instanceof Uint8Array)) {
-            payload = Buffer.concat(await Readable.from(body).toArray());
-        }
+        let payload: string | Uint8Array | undefined = body
+        if (body && typeof body !== 'string' && !(body instanceof Uint8Array))
+            payload = Buffer.concat(await Readable.from(body).toArray())
+        
         console.log('S3 PUT ATTEMPT', method, url, {
             headers,
             bodyLen: typeof body === 'string' ? Buffer.byteLength(body) : body?.length,
-        });
-        const res = await impit.fetch(url, { method, headers: out, body: payload as any });
-        console.log('IMPIT HANDLER CALLED', request.method, request.path);
-        const respHeaders: Record<string, string> = {};
-        res.headers.forEach((v: string, k: string) => (respHeaders[k] = v));
-        const buf = Buffer.from(await res.arrayBuffer());
+        })
+        const res = await impit.fetch(url, { method, headers: out, body: payload as any })
+        console.log('IMPIT HANDLER CALLED', request.method, request.path)
+        const respHeaders: Record<string, string> = {}
+        res.headers.forEach((v: string, k: string) => (respHeaders[k] = v))
+        const buf = Buffer.from(await res.arrayBuffer())
 
         return {
             response: new HttpResponse({
@@ -138,11 +141,11 @@ class ImpitHandler {
                 headers: respHeaders,
                 body: Readable.from(buf),
             }),
-        };
+        }
     }
 
     updateHttpClientConfig() { }
-    httpHandlerConfigs() { return {}; }
+    httpHandlerConfigs() { return {} }
 }
 const sclient = new S3Light({
     endPoint: config.endpointUrl,
@@ -329,8 +332,7 @@ if (config.delete && mode == "s3") {
                             }))
 
                         } catch (e) {
-                            logger("Failed to delete with DeleteObjectsCommand", "info")
-                            logger(e as any)
+                            logger("Failed to delete with DeleteObjectsCommand" + e as any)
                         }
                     })))
                 }
@@ -947,16 +949,17 @@ const server = net.createServer((socket) => {
                                     sent = false
                                     bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, `${DSTPORT}`, response)
                                     if (mode == "s3")
-                                        sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max}`))
-                                    else if (mode == "redis")
-                                        s3g.send(new PutObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: `proxyband,${connectionID}/${inSeq}`,
-                                            ACL: 'private',
-                                            Body: Buffer.from(`${max}`),
-                                        })).catch((reason) => {
-                                            logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                        })
+                                        if (config.minimalClient)
+                                            sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max}`))
+                                        else
+                                            s3g.send(new PutObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: `proxyband,${connectionID}/${inSeq}`,
+                                                ACL: 'private',
+                                                Body: Buffer.from(`${max}`),
+                                            })).catch((reason) => {
+                                                logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                            })
                                     const extractIv = response!.subarray(0, 12)
                                     const tag = response!.subarray(12, 28)
                                     const encryptedChunk = response!.subarray(28)
@@ -986,7 +989,7 @@ const server = net.createServer((socket) => {
                                             const iv = crypto.randomBytes(12)
                                             const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag();
+                                            const tag = cipher.getAuthTag()
                                             redisOp((c) => c!.del(`ack,${connectionID}`))
                                             redisOp((c) => c!.del(`appserver,${connectionID}`))
                                             redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
@@ -1003,7 +1006,7 @@ const server = net.createServer((socket) => {
                                         const iv = crypto.randomBytes(12)
                                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                        const tag = cipher.getAuthTag();
+                                        const tag = cipher.getAuthTag()
                                         redisOp((c) => c!.del(`ack,${connectionID}`))
                                         redisOp((c) => c!.del(`appserver,${connectionID}`))
                                         redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
