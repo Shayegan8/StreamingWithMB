@@ -42,7 +42,7 @@ if (mode == "s3" && !config.minimalClient) {
         const isReq = input instanceof Request
         const url = isReq ? input.url : typeof input === 'string' ? input : String(input)
 
-        if (!url.includes('s3.lexoya.com'))
+        if (!url.includes(config.hostname))
             return origFetch(input, init)
 
         const method = init.method ?? (isReq ? input.method : 'GET')
