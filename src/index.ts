@@ -374,17 +374,7 @@ if (mode == "redis") {
         intervQ.add(() => {
             logger("WITHIN BLOCK 2")
             conn?.quit()
-            if (config.tls == "")
-                conn = new Redis(config.connstring, {
-                    maxRetriesPerRequest: null,
-                    keepAlive: 10000
-                })
-            else
-                conn = new Redis(config.connstring, {
-                    maxRetriesPerRequest: null,
-                    keepAlive: 10000,
-                    tls: { servername: config.tls }
-                })
+            conn = newConn
         })
         time = crypto.randomInt(60000) % 30000 + 30001
     }, time)
