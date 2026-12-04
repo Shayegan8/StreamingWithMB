@@ -63,21 +63,14 @@ if (mode == "s3" && !config.minimalClient) {
 
         // Remove whatever length header the caller set, then set the REAL one
         // from the bytes we're actually about to send — never just delete it.
-        for (const k of Object.keys(headers)) {
+        for (const k of Object.keys(headers))
             if (k.toLowerCase() === 'content-length') delete headers[k]
-        }
 
         let plainBody: Uint8Array | string | undefined = bodyBytes
-        if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer)) {
-            // Strip Buffer's prototype, hand impit a bare Uint8Array over the same memory
+        if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer))
             plainBody = new Uint8Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)
-        }
 
         try {
-            console.log('S3 PUT ATTEMPT', method, url, {
-                headers, // no content-length here now
-                bodyLen: typeof plainBody === 'string' ? Buffer.byteLength(plainBody) : plainBody?.length,
-            })
 
             const res = await impit.fetch(url, { method, headers, body: plainBody as any })
             if (!res.ok)
@@ -93,8 +86,6 @@ if (mode == "s3" && !config.minimalClient) {
     (tls as any).connect = function (this: any, ...args: any[]) {
         const opts = typeof args[0] === 'object' ? args[0] : (args[1] ?? {})
         const host = String(opts.servername ?? opts.host ?? '')
-        if (host.includes('lexoya'))
-            console.log('NODE TLS CONNECT →', host, '\n', new Error().stack)
         return origConnect.apply(this, args as any)
     }
 }
@@ -125,12 +116,7 @@ class ImpitHandler {
         if (body && typeof body !== 'string' && !(body instanceof Uint8Array))
             payload = Buffer.concat(await Readable.from(body).toArray())
 
-        console.log('S3 PUT ATTEMPT', method, url, {
-            headers,
-            bodyLen: typeof body === 'string' ? Buffer.byteLength(body) : body?.length,
-        })
         const res = await impit.fetch(url, { method, headers: out, body: payload as any })
-        console.log('IMPIT HANDLER CALLED', request.method, request.path)
         const respHeaders: Record<string, string> = {}
         res.headers.forEach((v: string, k: string) => (respHeaders[k] = v))
         const buf = Buffer.from(await res.arrayBuffer())
