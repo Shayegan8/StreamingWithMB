@@ -12,91 +12,92 @@ import { Impit } from 'impit'
 import { Readable } from 'stream'
 import { HttpResponse } from '@smithy/protocol-http'
 import tls from 'node:tls'
-const origFetch = globalThis.fetch
-
-async function toBytes(body: unknown): Promise<Uint8Array | string | undefined> {
-    if (body == null) return undefined
-    if (typeof body === 'string') return body
-    if (body instanceof Uint8Array) return body
-    if (body instanceof ArrayBuffer) return new Uint8Array(body)
-    if (typeof Blob !== 'undefined' && body instanceof Blob) {
-        return new Uint8Array(await body.arrayBuffer())
-    }
-    if (body instanceof URLSearchParams) return body.toString()
-    // Node Readable stream or Web ReadableStream
-    if (typeof (body as any).getReader === 'function') {
-        return new Uint8Array(await new Response(body as ReadableStream).arrayBuffer())
-    }
-    if (typeof (body as any)[Symbol.asyncIterator] === 'function') {
-        const chunks: Buffer[] = []
-        for await (const chunk of body as AsyncIterable<Uint8Array>)
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-        return Buffer.concat(chunks)
-    }
-    throw new Error(`Unsupported body type: ${Object.prototype.toString.call(body)}`)
-}
-
-globalThis.fetch = (async (input: any, init: any = {}) => {
-    const isReq = input instanceof Request
-    const url = isReq ? input.url : typeof input === 'string' ? input : String(input)
-
-    if (!url.includes('s3.lexoya.com'))
-        return origFetch(input, init)
-
-    const method = init.method ?? (isReq ? input.method : 'GET')
-
-    const headers: Record<string, string> = {}
-    const srcHeaders = init.headers ?? (isReq ? input.headers : undefined)
-    if (srcHeaders) {
-        const entries = srcHeaders instanceof Headers ? srcHeaders.entries() : Object.entries(srcHeaders)
-        for (const [k, v] of entries) headers[k] = v as string
-    }
-
-    const rawBody = init.body !== undefined ? init.body : isReq ? input.body : undefined
-    const bodyBytes = rawBody != null
-        ? await toBytes(rawBody)
-        : isReq && method !== 'GET' && method !== 'HEAD'
-            ? await toBytes(await input.arrayBuffer())
-            : undefined
-
-    // Remove whatever length header the caller set, then set the REAL one
-    // from the bytes we're actually about to send — never just delete it.
-    for (const k of Object.keys(headers)) {
-        if (k.toLowerCase() === 'content-length') delete headers[k]
-    }
-
-    let plainBody: Uint8Array | string | undefined = bodyBytes
-    if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer)) {
-        // Strip Buffer's prototype, hand impit a bare Uint8Array over the same memory
-        plainBody = new Uint8Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)
-    }
-
-    try {
-        console.log('S3 PUT ATTEMPT', method, url, {
-            headers, // no content-length here now
-            bodyLen: typeof plainBody === 'string' ? Buffer.byteLength(plainBody) : plainBody?.length,
-        })
-
-        const res = await impit.fetch(url, { method, headers, body: plainBody as any })
-        if (!res.ok)
-            console.error(`${typeof bodyBytes === 'string' ? Buffer.byteLength(bodyBytes) : bodyBytes?.length} S3 FETCH FAILED`, method, url, res.status, await res.clone().text())
-        return res
-    } catch (err) {
-        console.error('S3 FETCH THREW', method, url, err)
-        throw err
-    }
-}) as typeof fetch
-
-const origConnect = tls.connect;
-(tls as any).connect = function (this: any, ...args: any[]) {
-    const opts = typeof args[0] === 'object' ? args[0] : (args[1] ?? {})
-    const host = String(opts.servername ?? opts.host ?? '')
-    if (host.includes('lexoya'))
-        console.log('NODE TLS CONNECT →', host, '\n', new Error().stack)
-    return origConnect.apply(this, args as any)
-}
-
 const mode = config.mode
+if (mode == "s3" && !config.minimalClient) {
+    const origFetch = globalThis.fetch
+
+    async function toBytes(body: unknown): Promise<Uint8Array | string | undefined> {
+        if (body == null) return undefined
+        if (typeof body === 'string') return body
+        if (body instanceof Uint8Array) return body
+        if (body instanceof ArrayBuffer) return new Uint8Array(body)
+        if (typeof Blob !== 'undefined' && body instanceof Blob) {
+            return new Uint8Array(await body.arrayBuffer())
+        }
+        if (body instanceof URLSearchParams) return body.toString()
+        // Node Readable stream or Web ReadableStream
+        if (typeof (body as any).getReader === 'function') {
+            return new Uint8Array(await new Response(body as ReadableStream).arrayBuffer())
+        }
+        if (typeof (body as any)[Symbol.asyncIterator] === 'function') {
+            const chunks: Buffer[] = []
+            for await (const chunk of body as AsyncIterable<Uint8Array>)
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+            return Buffer.concat(chunks)
+        }
+        throw new Error(`Unsupported body type: ${Object.prototype.toString.call(body)}`)
+    }
+
+    globalThis.fetch = (async (input: any, init: any = {}) => {
+        const isReq = input instanceof Request
+        const url = isReq ? input.url : typeof input === 'string' ? input : String(input)
+
+        if (!url.includes('s3.lexoya.com'))
+            return origFetch(input, init)
+
+        const method = init.method ?? (isReq ? input.method : 'GET')
+
+        const headers: Record<string, string> = {}
+        const srcHeaders = init.headers ?? (isReq ? input.headers : undefined)
+        if (srcHeaders) {
+            const entries = srcHeaders instanceof Headers ? srcHeaders.entries() : Object.entries(srcHeaders)
+            for (const [k, v] of entries) headers[k] = v as string
+        }
+
+        const rawBody = init.body !== undefined ? init.body : isReq ? input.body : undefined
+        const bodyBytes = rawBody != null
+            ? await toBytes(rawBody)
+            : isReq && method !== 'GET' && method !== 'HEAD'
+                ? await toBytes(await input.arrayBuffer())
+                : undefined
+
+        // Remove whatever length header the caller set, then set the REAL one
+        // from the bytes we're actually about to send — never just delete it.
+        for (const k of Object.keys(headers)) {
+            if (k.toLowerCase() === 'content-length') delete headers[k]
+        }
+
+        let plainBody: Uint8Array | string | undefined = bodyBytes
+        if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer)) {
+            // Strip Buffer's prototype, hand impit a bare Uint8Array over the same memory
+            plainBody = new Uint8Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)
+        }
+
+        try {
+            console.log('S3 PUT ATTEMPT', method, url, {
+                headers, // no content-length here now
+                bodyLen: typeof plainBody === 'string' ? Buffer.byteLength(plainBody) : plainBody?.length,
+            })
+
+            const res = await impit.fetch(url, { method, headers, body: plainBody as any })
+            if (!res.ok)
+                console.error(`${typeof bodyBytes === 'string' ? Buffer.byteLength(bodyBytes) : bodyBytes?.length} S3 FETCH FAILED`, method, url, res.status, await res.clone().text())
+            return res
+        } catch (err) {
+            console.error('S3 FETCH THREW', method, url, err)
+            throw err
+        }
+    }) as typeof fetch
+
+    const origConnect = tls.connect;
+    (tls as any).connect = function (this: any, ...args: any[]) {
+        const opts = typeof args[0] === 'object' ? args[0] : (args[1] ?? {})
+        const host = String(opts.servername ?? opts.host ?? '')
+        if (host.includes('lexoya'))
+            console.log('NODE TLS CONNECT →', host, '\n', new Error().stack)
+        return origConnect.apply(this, args as any)
+    }
+}
 const impit = new Impit({ browser: 'chrome' })
 
 class ImpitHandler {
@@ -123,7 +124,7 @@ class ImpitHandler {
         let payload: string | Uint8Array | undefined = body
         if (body && typeof body !== 'string' && !(body instanceof Uint8Array))
             payload = Buffer.concat(await Readable.from(body).toArray())
-        
+
         console.log('S3 PUT ATTEMPT', method, url, {
             headers,
             bodyLen: typeof body === 'string' ? Buffer.byteLength(body) : body?.length,
@@ -617,39 +618,24 @@ const server = net.createServer((socket) => {
                                             httpAborter = new AbortController()
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                        while (!httpAborter.signal.aborted) {
-                                            const code = await new Promise<number>((resolve) => {
-                                                const req = http.request({
-                                                    hostname: config.hostname,
-                                                    port: 8000,
-                                                    path: `/dc`,
-                                                    method: 'POST',
-                                                    headers: {
-                                                        'cd': connectionID,
-                                                        'bd': max.bandwidth,
-                                                        'Content-Type': 'application/octet-stream',
-                                                        'Content-Length': shit.length
-                                                    },
-                                                }, (resp) => {
-                                                    resp.on('data', () => { })
-                                                    resp.on('end', () => {
-                                                        resolve(resp.statusCode!)
-                                                    })
-                                                    resp.on('error', () => {
-                                                        resolve(0)
-                                                    })
-                                                })
-                                                req.write(shit)
-                                                req.end()
+                                        for (let i = 0; !httpAborter.signal.aborted && i != 20; i++) {
+                                            const req = await impit.fetch(`https://${config.hostname}/dc`, {
+                                                headers: {
+                                                    'cd': connectionID,
+                                                    'bd': `${max.bandwidth}`,
+                                                    'Content-Type': 'application/octet-stream',
+                                                    'Content-Length': `${shit.length}`
+                                                },
+                                                method: 'POST',
+                                                body: shit
                                             })
 
-                                            if (code == 203) {
+                                            if (req.status == 203) {
                                                 await new Promise<void>((resolve) => setTimeout(resolve, 100))
                                                 continue
                                             } else {
                                                 break
                                             }
-
                                         }
                                     } else if (mode == "redis") {
                                         logger("Real shit pack")
@@ -714,19 +700,24 @@ const server = net.createServer((socket) => {
                         if (mode == "http") {
                             logger("Before al bachein")
                             const shit = Buffer.concat([iv, tag, encryptedMsg])
-                            await new Promise<void>((resolve, reject) => {
-                                const req = http.request({
-                                    hostname: config.hostname, port: 8000,
-                                    path: `/inform`, method: 'POST',
-                                    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': shit.length },
-                                }, (res) => {
-                                    res.on("data", () => { })
-                                    res.on('end', resolve)
+                            for (let i = 0; i != 20; i++) {
+                                const req = await impit.fetch(`https://${config.hostname}/inform`, {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/octet-stream',
+                                        'Content-Length': `${shit.length}`
+                                    },
+                                    body: shit
                                 })
-                                req.on('error', reject)
-                                req.write(shit)
-                                req.end()
-                            })
+
+                                if (req.status == 203) {
+                                    await new Promise<void>((resolve) => setTimeout(resolve, 100))
+                                    continue
+                                } else {
+                                    break
+                                }
+                            }
+
                             logger("And done")
                         } else if (mode == "redis") {
                             logger(`This raggedy piece of shit inform${config.prefix}`)
@@ -820,19 +811,15 @@ const server = net.createServer((socket) => {
                                 if (mode == "http") {
                                     httpAborter?.abort()
                                     const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                    const req = http.request({
-                                        hostname: config.hostname,
-                                        port: 8000,
-                                        path: `/end`,
+                                    await impit.fetch(`https://${config.hostname}/end`, {
                                         method: 'POST',
                                         headers: {
                                             'cd': connectionID,
                                             'Content-Type': 'application/octet-stream',
-                                            'Content-Length': shit.length
-                                        }
+                                            'Content-Length': `${shit.length}`
+                                        },
+                                        body: shit
                                     })
-                                    req.write(shit)
-                                    req.end()
                                 } else if (mode == "redis") {
                                     logger("Writing shitoo")
                                     redisOp((c) => c!.del(`ack,${connectionID}`))
