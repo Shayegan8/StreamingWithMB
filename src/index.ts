@@ -69,9 +69,7 @@ if (mode == "s3" && !config.minimalClient) {
         let plainBody: Uint8Array | string | undefined = bodyBytes
         if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer))
             plainBody = new Uint8Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)
-
         try {
-
             const res = await impit.fetch(url, { method, headers, body: plainBody as any })
             if (!res.ok)
                 console.error(`${typeof bodyBytes === 'string' ? Buffer.byteLength(bodyBytes) : bodyBytes?.length} S3 FETCH FAILED`, method, url, res.status, await res.clone().text())
