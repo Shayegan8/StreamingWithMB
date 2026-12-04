@@ -21,14 +21,12 @@ if (mode == "s3" && !config.minimalClient) {
         if (typeof body === 'string') return body
         if (body instanceof Uint8Array) return body
         if (body instanceof ArrayBuffer) return new Uint8Array(body)
-        if (typeof Blob !== 'undefined' && body instanceof Blob) {
+        if (typeof Blob !== 'undefined' && body instanceof Blob)
             return new Uint8Array(await body.arrayBuffer())
-        }
         if (body instanceof URLSearchParams) return body.toString()
         // Node Readable stream or Web ReadableStream
-        if (typeof (body as any).getReader === 'function') {
+        if (typeof (body as any).getReader === 'function')
             return new Uint8Array(await new Response(body as ReadableStream).arrayBuffer())
-        }
         if (typeof (body as any)[Symbol.asyncIterator] === 'function') {
             const chunks: Buffer[] = []
             for await (const chunk of body as AsyncIterable<Uint8Array>)

@@ -1,7 +1,5 @@
-# Streaming over Redis database Or S3 object storage as message queue (Also a REALITY mode)
-This is a really simple VPN that uses Redis or AWS S3 Object storage as message bus and routes your traffic through your VPN server with it.
-It uses AES-256-GCM encryption too now.
-Also I added http mode too, which you can use a cdn/api destination for tunneling, it requires more testing.
+# Virtual Private Network over Redis/S3 Object Storage/CDN
+This is a really simple VPN that uses Redis or AWS S3 Object storage as message bus and routes your traffic through your VPN server with it. It also have http mode, which is assumed you use a cdn for routing it, Also s3 and http mode use chrome finger prints, redis have connection rotation.
 
 # Installation
 Put outside directory in your vps and run these commands
@@ -63,8 +61,11 @@ config.json sample for vpn server
 }
 ```
 
-
 # Important
+it would be helpful if you use 443 port and tls for redis. Fingerprint its not a big concern because
+We tested in this country that fingerprint dosent matter to much, we tested it with something like
+MasterHttpRelayVPN which uses google appscripts, It uses python tls fingerprints, and it differs with browsers, but it didnt got blocked, they were allowing a specific sni and not caring about fingerprints. Redis can have fingerprints like chrome to but it requires me to make a tls proxy.
+
 Well this is for personal use, if IT ISNT you should make a front api that monitors user traffic, and putting backpressure on it
 The api you use should put specific limit (backpressure, can be changed by speed of message bus in vpn server (v1) and client proxy (v2), and RTT)
 speed is getting calculated each minute and batches use 0 as their start, the api can be even a v2ray server that talks to client proxy with unix sockets, or the client proxy itself
