@@ -74,6 +74,8 @@ if (config.delete && mode == "s3") {
             try {
                 if (config.minimalClient) {
                     const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key.split('/')![1]!)
+                    const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `informs/` }), (entry) => entry.key)
+                    await Promise.all(ls2.map(async (k) => await sclient.deleteObject(k)))
                     logger("hmm")
                     if (!ls.length) {
                         logger(`Nothing to delete`, "info")
@@ -81,7 +83,6 @@ if (config.delete && mode == "s3") {
                     } else
                         logger(`Letsadw collect some garbage`, "info")
                     await Promise.all(ls.map(async key => {
-                        key = key.split('/')![1]!
                         const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appserver,${key}/` }), (entry) => entry.key.split('/')![1]!)
                         await Promise.all(lsAppServer.map(async appServerSeq =>
                             await sclient.deleteObject(`appserver,${key}/${appServerSeq}`)))
@@ -104,6 +105,34 @@ if (config.delete && mode == "s3") {
                     } else {
                         logger("Lets delete", "info")
                     }
+                    const ls2 = await justForDelete.send(new ListObjectsV2Command({
+                        Bucket: bucketName,
+                        Prefix: `informs/`,
+                    }))
+                    const informsContents = ls2.Contents?.map(key => ({ Key: key.Key! }))
+                    try {
+                        if (informsContents && informsContents.length > 0)
+                            if (!config.deleteManual)
+                                await justForDelete.send(
+                                    new DeleteObjectsCommand({
+                                        Bucket: bucketName,
+                                        Delete: {
+                                            Objects: informsContents
+                                        },
+                                    })
+                                )
+                            else
+                                Promise.all(informsContents.map(async (key) => {
+                                    await justForDelete.send(new DeleteObjectCommand({
+                                        Bucket: bucketName,
+                                        Key: key.Key
+                                    }))
+                                }))
+                    } catch (e) {
+                        logger("Failed to delete with DeleteObjectsCommand", "info")
+                        logger(e as any)
+                    }
+                    await Promise.all(ls.Contents.map(async (_obj) => justForDelete.send))
                     await Promise.all(ls.Contents.map((async (_objectUUID) => {
                         logger(`In promise ${_objectUUID.Key} and apps`)
                         const deadUUID = _objectUUID.Key?.split('/')![1]!
