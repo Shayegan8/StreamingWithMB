@@ -439,8 +439,10 @@ if (mode == "http") {
                 try {
                     if (config.minimalClient) {
                         const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key.split('/')![1]!)
-                        const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `informs/` }), (entry) => entry.key)
-                        await Promise.all(ls2.map(async (k) => await sclient.deleteObject(k)))
+                        await Promise.all(config.prefixes.map(async (key) => {
+                            const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/informs/` }), (entry) => entry.key)
+                            await Promise.all(ls2.map(async (k) => await sclient.deleteObject(k)))
+                        }))
                         logger("hmm")
                         if (!ls.length) {
                             logger(`Nothing to delete`, "info")
@@ -611,6 +613,7 @@ if (mode == "http") {
                 }
                 bandwidth.dumber = parseInt(bod.toString())
                 logger("No Err?")
+                break
             } catch (e) {
                 await new Promise((resolve) => setTimeout(resolve, 1000))
                 continue
@@ -1160,6 +1163,11 @@ if (mode == "http") {
                             for (const [inform] of ls)
                                 usedInforms.push(inform)
 
+                            if (usedInforms.length >= 10000) {
+                                logger("Im deeeeeeeeeeeeeeeeeeeeeeeleeeeeeeeeeeeeetinggggggggggggggggg")
+                                usedInforms = []
+                            }
+
                         } else {
                             const data = await s32.send(new ListObjectsV2Command({
                                 Bucket: bucketName,
@@ -1250,12 +1258,10 @@ if (mode == "http") {
                             for (const [inform] of sagjerk)
                                 usedInforms.push(inform)
 
-                            setImmediate(async () => {
-                                if (usedInforms.length >= 10000) {
-                                    logger("Im deeeeeeeeeeeeeeeeeeeeeeeleeeeeeeeeeeeeetinggggggggggggggggg")
-                                    usedInforms = []
-                                }
-                            })
+                            if (usedInforms.length >= 10000) {
+                                logger("Im deeeeeeeeeeeeeeeeeeeeeeeleeeeeeeeeeeeeetinggggggggggggggggg")
+                                usedInforms = []
+                            }
                         }
                     } catch (e) {
                         await new Promise(r => setTimeout(r, 500))
