@@ -6,7 +6,6 @@ import PQueue from 'p-queue'
 import config from "../config.json" with {type: 'json'}
 import { S3Client as S3Light } from '@bradenmacdonald/s3-lite-client'
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
-import http from 'http'
 import { buildQueryString } from '@smithy/querystring-builder'
 import { Impit } from 'impit'
 import { Readable } from 'stream'
@@ -172,7 +171,7 @@ if (config.delete && mode == "s3") {
             try {
                 if (config.minimalClient) {
                     const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key.split('/')![1]!)
-                    const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `informs/` }), (entry) => entry.key)
+                    const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `${config.prefix}/informs/` }), (entry) => entry.key)
                     await Promise.all(ls2.map(async (k) => await sclient.deleteObject(k)))
                     logger("hmm")
                     if (!ls.length) {
@@ -633,7 +632,7 @@ const server = net.createServer((socket) => {
                                     buff = []
                                     sent = true
                                     if (mode == "redis") {
-                                        const msgACK = Buffer.from(`${max}`, 'binary')
+                                        const msgACK = Buffer.from(`${max.bandwidth}`, 'binary')
                                         const ivACK = crypto.randomBytes(12)
                                         const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                         const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
@@ -717,7 +716,7 @@ const server = net.createServer((socket) => {
                                 if (!sent) {
                                     sent = true
                                     rttQueue.add(() => rttObject.rtt = Date.now())
-                                    const msgACK = Buffer.from(`${max}`, 'binary')
+                                    const msgACK = Buffer.from(`${max.bandwidth}`, 'binary')
                                     const ivACK = crypto.randomBytes(12)
                                     const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                     const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
@@ -861,7 +860,7 @@ const server = net.createServer((socket) => {
                                     else if (mode == "s3")
                                         response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl)
                                     else { // https -> http
-                                        const res = await fetch(`http://${config.hostname}:8000/dc`, {
+                                        const res = await impit.fetch(`http://${config.hostname}:8000/dc`, {
                                             method: "GET",
                                             headers: {
                                                 'cd': connectionID,
@@ -909,13 +908,13 @@ const server = net.createServer((socket) => {
                                     bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, `${DSTPORT}`, response)
                                     if (mode == "s3")
                                         if (config.minimalClient)
-                                            sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max}`))
+                                            sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max.bandwidth}`))
                                         else
                                             s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxyband,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
-                                                Body: Buffer.from(`${max}`),
+                                                Body: Buffer.from(`${max.bandwidth}`),
                                             })).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                                             })
@@ -991,19 +990,15 @@ const server = net.createServer((socket) => {
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                        const req = http.request({
-                                            hostname: config.hostname,
-                                            port: 8000,
-                                            path: `/end`,
+                                        await impit.fetch(`https://${config.hostname}/end`, {
                                             method: 'POST',
                                             headers: {
                                                 'cd': connectionID,
                                                 'Content-Type': 'application/octet-stream',
-                                                'Content-Length': shit.length
-                                            }
+                                                'Content-Length': `${shit.length}`
+                                            },
+                                            body: shit
                                         })
-                                        req.write(shit)
-                                        req.end()
                                     }
                                     if (inatervo)
                                         clearInterval(inatervo)
