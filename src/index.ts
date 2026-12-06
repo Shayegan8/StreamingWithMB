@@ -322,7 +322,7 @@ if (config.delete && mode == "s3") {
                 logger(`failed to delete ${e}`, "error")
             }
         })
-    }, 2000)
+    }, 10000)
 }
 
 const bucketName = config.bucket

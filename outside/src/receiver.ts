@@ -597,7 +597,6 @@ if (mode == "http") {
     }
 
     const bucketName = config.bucket
-    const interACKPool = new PQueue({ concurrency: 1000 })
 
     async function interAck(bandwidth: { dumber: number }, aborti: AbortController, connectionID: string, inSeq: string) {
         while (mode == "s3" ? !(aborti.signal.aborted) : true) {
@@ -613,7 +612,7 @@ if (mode == "http") {
                 }
                 bandwidth.dumber = parseInt(bod.toString())
                 logger("No Err?")
-                break
+                await new Promise((resolve) => setTimeout(resolve, 1000))
             } catch (e) {
                 await new Promise((resolve) => setTimeout(resolve, 1000))
                 continue
@@ -838,9 +837,6 @@ if (mode == "http") {
                         const newVersion = request.subarray(0, 10)
                         inSeq = newVersion.toString('hex')
                         realMsg = request.subarray(10)
-                        interACKPool.add(async () => {
-                            interAck(bandwidth, aborti, connectionID, inSeq)
-                        })
                     }
 
                     let buffered: Uint8Array<ArrayBufferLike> | undefined
@@ -959,6 +955,7 @@ if (mode == "http") {
                         }
 
                         sockets.get(connectionID)?.socket?.write(realMsg!)
+                        interAck(bandwidth, aborti, connectionID, inSeq)
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
                         let pqueue = new PQueue({ concurrency: 1 })
