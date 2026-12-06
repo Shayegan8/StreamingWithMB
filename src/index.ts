@@ -490,16 +490,18 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
 }
 
 const bandwidthChange = (rtt: { rtt: number }, rttQueue: PQueue, max: { bandwidth: number }, connectionID: string, dstaddr: string, dstport: string, response: Uint8Array<ArrayBufferLike>) => {
-    const meseaured = Date.now() - rtt.rtt
-    rttQueue.add(() => rtt.rtt = Date.now())
-    if ((meseaured) > 4000) {
-        max.bandwidth -= (1024 * 100)
-        max.bandwidth = Math.max(max.bandwidth, 64 * 1024)
-    } else {
-        max.bandwidth += (1024 * 100)
-        max.bandwidth = Math.max(100 * 1024, max.bandwidth)
-    }
-    logger(`RTT ${connectionID}-${dstaddr}:${dstport} = ${String(Math.fround(meseaured / (1000))).slice(0, 5)}s for received packet with length of ${Math.fround(response.length / (1024 * 1024))}mb`, "info")
+    rttQueue.add(() => {
+        const meseaured = Date.now() - rtt.rtt
+        rtt.rtt = Date.now()
+        if ((meseaured) > 4000) {
+            max.bandwidth -= (1024 * 100)
+            max.bandwidth = Math.max(max.bandwidth, 64 * 1024)
+        } else {
+            max.bandwidth += (1024 * 100)
+            max.bandwidth = Math.max(100 * 1024, max.bandwidth)
+        }
+        logger(`RTT ${connectionID}-${dstaddr}:${dstport} = ${String(Math.fround(meseaured / (1000))).slice(0, 5)}s for received packet with length of ${Math.fround(response.length / (1024 * 1024))}mb`, "info")
+    })
 }
 
 const server = net.createServer((socket) => {
@@ -618,7 +620,7 @@ const server = net.createServer((socket) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                                             })
                                         else
-                                            s3g.send(new PutObjectCommand({
+                                        await s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxy,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
@@ -626,7 +628,9 @@ const server = net.createServer((socket) => {
                                             })).catch((reason) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                                             })
-                                        logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
+                                        rttQueue.add(() => {
+                                            logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
+                                        })
                                         inSeq = newVersion!.toString('hex')
                                     }
                                     buff = []
