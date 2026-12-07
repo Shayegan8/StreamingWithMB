@@ -451,7 +451,7 @@ function makeIv12Byte(n: bigint): Buffer {
     return alloced
 }
 
-const popperBuffer = async (key: string, connectionID: string, abrt: AbortController) => {
+const popperBuffer = async (key: string, connectionID: string, abrt: AbortController, usingSymmetricKey: Buffer<ArrayBuffer>) => {
     let delay = 20
     for (let i = 0; i < 200; i++) {
         try {
@@ -479,7 +479,7 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
             const extractIv = bod.subarray(0, 12)
             const tag = bod.subarray(12, 28)
             const encryptedChunk = bod.subarray(28)
-            const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
+            const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
             decipher.setAuthTag(tag)
             const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
             const realMsg = decryptedChunk.subarray(10)
@@ -609,7 +609,7 @@ const server = net.createServer((socket) => {
                                     }
 
                                     const iv = crypto.randomBytes(12)
-                                    const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                     const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                     const tag = cipher.getAuthTag()
                                     if (mode == "http") {
@@ -686,7 +686,8 @@ const server = net.createServer((socket) => {
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
-                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP}`, 'binary')
+                        const usingSymmetricKey = crypto.randomBytes(32)
+                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${Buffer.from(usingSymmetricKey).toString('hex')}`, 'binary')
                         let iv: Buffer
                         let savedIv: bigint
                         if (mode != "http")
@@ -743,18 +744,18 @@ const server = net.createServer((socket) => {
                         }
                         if (mode == "redis") {
                             inatervo = setInterval(async () => {
-                                    const useBand: { band: number } = { band: 0 }
-                                    await rttQueue.add(() => {
-                                        useBand.band = max.bandwidth
-                                        rttObject.rtt = Date.now()
-                                    })
-                                    const msgACK = Buffer.from(`${useBand.band}`, 'binary')
-                                    const ivACK = crypto.randomBytes(12)
-                                    const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
-                                    const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
-                                    const tagACK = cipherACK.getAuthTag()
-                                    await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
-                                
+                                const useBand: { band: number } = { band: 0 }
+                                await rttQueue.add(() => {
+                                    useBand.band = max.bandwidth
+                                    rttObject.rtt = Date.now()
+                                })
+                                const msgACK = Buffer.from(`${useBand.band}`, 'binary')
+                                const ivACK = crypto.randomBytes(12)
+                                const cipherACK = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, ivACK)
+                                const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
+                                const tagACK = cipherACK.getAuthTag()
+                                await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+
                             }, 1000)
                         }
                         let blconn: Redis | null
@@ -808,7 +809,7 @@ const server = net.createServer((socket) => {
                                 logger(`Sending half close signal to proxy,${connectionID}`, "info")
                                 const msg = Buffer.from('end', 'binary')
                                 const iv = crypto.randomBytes(12)
-                                const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                 const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                 const tag = cipher.getAuthTag()
                                 if (mode == "http") {
@@ -891,7 +892,7 @@ const server = net.createServer((socket) => {
                                         logger("Unwait")
                                     }
                                     else if (mode == "s3") {
-                                        response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl)
+                                        response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl, usingSymmetricKey)
                                     } else { // https -> http
                                         const useBand: { band: number } = { band: 0 }
                                         await rttQueue.add(() => {
@@ -932,7 +933,7 @@ const server = net.createServer((socket) => {
                                         } else if (mode == "redis") {
                                             const msg = Buffer.from('end', 'binary')
                                             const iv = crypto.randomBytes(12)
-                                            const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag();
                                             redisOp((c) => c!.del(`ack,${connectionID}`))
@@ -946,7 +947,7 @@ const server = net.createServer((socket) => {
                                     const extractIv = response!.subarray(0, 12)
                                     const tag = response!.subarray(12, 28)
                                     const encryptedChunk = response!.subarray(28)
-                                    const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
+                                    const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
                                     decipher.setAuthTag(tag)
                                     let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                                     let version: string | null
@@ -970,7 +971,7 @@ const server = net.createServer((socket) => {
                                         } else {
                                             const msg = Buffer.from('end', 'binary')
                                             const iv = crypto.randomBytes(12)
-                                            const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag()
                                             redisOp((c) => c!.del(`ack,${connectionID}`))
@@ -987,7 +988,7 @@ const server = net.createServer((socket) => {
                                         clearInterval(pinger!)
                                         const msg = Buffer.from('end', 'binary')
                                         const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         redisOp((c) => c!.del(`ack,${connectionID}`))
@@ -1011,7 +1012,7 @@ const server = net.createServer((socket) => {
                                     } else {
                                         const msg = Buffer.from('end', 'binary')
                                         const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
