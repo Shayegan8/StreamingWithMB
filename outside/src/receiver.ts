@@ -14,7 +14,7 @@ import config from "../config.json" with {type: 'json'}
 const mode = config.mode
 const symmetricKey = Buffer.from(config.symmetricKey, "hex")
 
-const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number }>()
+const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>()
 
 function logger(param: string, type?: string) {
     if (!config.logger)
@@ -108,13 +108,25 @@ async function readBlocking(sock: net.Socket, timeoutMs: number, buffass: Buffer
     })
 }
 
+function makeIv12Byte(n: bigint): Buffer {
+    let v = n
+    /**
+    * server starts from maxint
+    * client starts from 0
+    */
+    const alloced = Buffer.alloc(12)
+    for (let i = 0; i < 12; i++) {
+        alloced[i] = Number(v & 0xffn)
+        v <<= 8n
+    }
+    return alloced
+}
+
 if (mode == "http") {
-    const serverQ = new PQueue({ concurrency: 1 })
     const server = http.createServer(async (req, resp) => {
         try {
             logger(`URL: ${req.url} METHOD ${req.method}`)
-            if (
-                !req.url) {
+            if (!req.url) {
                 logger("URL is required")
                 resp.writeHead(202)
                 resp.end()
@@ -139,10 +151,8 @@ if (mode == "http") {
                     resp.end()
                     return
                 }
-                serverQ.add(() => {
-                    sockets.get(connectionID)?.socket?.end()
-                    sockets.delete(connectionID)
-                })
+                sockets.get(connectionID)?.socket?.end()
+                sockets.delete(connectionID)
                 resp.writeHead(202)
                 resp.end()
                 return
@@ -173,9 +183,7 @@ if (mode == "http") {
                 const connectionID = things[2]!
                 const atyp = things[3]!
                 const yesOrNot = await new Promise<boolean>((resolve) => {
-                    serverQ.add(() => {
-                        resolve(sockets.has(connectionID))
-                    })
+                    resolve(sockets.has(connectionID))
                 })
                 if (!yesOrNot) {
                     let fastestWorkingIP: string | undefined
@@ -190,22 +198,16 @@ if (mode == "http") {
                         const tag = cipher.getAuthTag()
                         resp.writeHead(202)
                         resp.end(Buffer.concat([iv, tag, encryptedMsg]))
-                        serverQ.add(() => {
-                            sockets.delete(connectionID)
-                        })
+                        sockets.delete(connectionID)
                         return
                     }
                     const appServer = net.createConnection(dstport, fastestWorkingIP)
                     appServer.on('end', async () => {
                         logger("This happened way before so we fuck ass bitch")
-                        serverQ.add(() => {
-                            sockets.delete(connectionID)
-                        })
+                        sockets.delete(connectionID)
                     })
 
-                    serverQ.add(() => {
-                        sockets.set(connectionID, { socket: appServer, bandwidth: 512 * 1024 })
-                    })
+                    sockets.set(connectionID, { socket: appServer, bandwidth: 512 * 1024 })
                     const res = await new Promise<Boolean>((resolve) => {
                         const connectionTimeout = setTimeout(() => {
                             if (appServer)
@@ -226,9 +228,7 @@ if (mode == "http") {
                     if (!res) {
                         resp.writeHead(202)
                         resp.end()
-                        serverQ.add(() => {
-                            sockets.delete(connectionID)
-                        })
+                        sockets.delete(connectionID)
                         return
                     }
 
@@ -248,9 +248,7 @@ if (mode == "http") {
                     return
                 }
                 const yesOrNot = await new Promise<boolean>((resolve) => {
-                    serverQ.add(() => {
-                        resolve(sockets.has(connectionID))
-                    })
+                    resolve(sockets.has(connectionID))
                 })
 
                 if (!yesOrNot) {
@@ -259,9 +257,7 @@ if (mode == "http") {
                     resp.end()
                     return
                 }
-                serverQ.add(() => {
-                    sockets.set(connectionID, { socket: sockets.get(connectionID)!.socket, bandwidth: parseInt(bandwidth) })
-                })
+                sockets.set(connectionID, { socket: sockets.get(connectionID)!.socket, bandwidth: parseInt(bandwidth) })
 
                 logger("The method is " + m)
                 if (m == 'POST') { // r
@@ -285,9 +281,7 @@ if (mode == "http") {
                         const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
                         decipher.setAuthTag(tag)
                         let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-                        serverQ.add(() => {
-                            sockets.get(connectionID)!.socket!.write(decryptedChunk)
-                        })
+                        sockets.get(connectionID)!.socket!.write(decryptedChunk)
                     })
                     resp.writeHead(202)
                     resp.end()
@@ -305,13 +299,11 @@ if (mode == "http") {
                             socket: net.Socket | undefined
                             bandwidth?: number
                         } | null>((resolve) => {
-                            serverQ.add(() => {
-                                try {
-                                    resolve(sockets.get(connectionID)!)
-                                } catch (e) {
-                                    resolve(null)
-                                }
-                            })
+                            try {
+                                resolve(sockets.get(connectionID)!)
+                            } catch (e) {
+                                resolve(null)
+                            }
                         })
                         const data = await readBlocking(sock?.socket!, 100, buffass, pqueue, length, finished)
                         if (data === null) {

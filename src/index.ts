@@ -689,12 +689,13 @@ const server = net.createServer((socket) => {
                         const usingSymmetricKey = crypto.randomBytes(32)
                         const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${Buffer.from(usingSymmetricKey).toString('hex')}`, 'binary')
                         let iv: Buffer
-                        let savedIv: bigint
+                        const clientIvQueue = new PQueue({ concurrency: 1 })
+                        let clientIv: bigint
                         if (mode != "http")
                             iv = crypto.randomBytes(12)
                         else {
-                            savedIv = (0n << 96n) - 1n // savedIv is for server 
-                            iv = makeIv12Byte(savedIv)
+                            await clientIvQueue.add(() => clientIv = 0n)
+                            iv = makeIv12Byte(clientIv!)
                         }
                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
@@ -751,6 +752,7 @@ const server = net.createServer((socket) => {
                                 })
                                 const msgACK = Buffer.from(`${useBand.band}`, 'binary')
                                 const ivACK = crypto.randomBytes(12)
+
                                 const cipherACK = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, ivACK)
                                 const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                 const tagACK = cipherACK.getAuthTag()
@@ -808,7 +810,13 @@ const server = net.createServer((socket) => {
                             await pqueue.add(async () => {
                                 logger(`Sending half close signal to proxy,${connectionID}`, "info")
                                 const msg = Buffer.from('end', 'binary')
-                                const iv = crypto.randomBytes(12)
+                                let iv: Buffer
+                                if (mode != "http")
+                                    iv = crypto.randomBytes(12)
+                                else {
+                                    await clientIvQueue.add(() => clientIv += 1n)
+                                    iv = makeIv12Byte(clientIv)
+                                }
                                 const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                 const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                 const tag = cipher.getAuthTag()
@@ -944,7 +952,7 @@ const server = net.createServer((socket) => {
                                         break
                                     }
                                     bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, inSeq, `${DSTPORT}`, response)
-                                    const extractIv = response!.subarray(0, 12)
+                                    const extractIv = response!.subarray(0, 12) //server iv will not be wrong, if it is it means cdn is hijacking connection                              
                                     const tag = response!.subarray(12, 28)
                                     const encryptedChunk = response!.subarray(28)
                                     const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
@@ -1011,7 +1019,8 @@ const server = net.createServer((socket) => {
                                         }
                                     } else {
                                         const msg = Buffer.from('end', 'binary')
-                                        const iv = crypto.randomBytes(12)
+                                        await clientIvQueue.add(() => clientIv += 1n)
+                                        const iv = makeIv12Byte(clientIv)
                                         const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
