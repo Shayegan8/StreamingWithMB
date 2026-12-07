@@ -598,28 +598,6 @@ if (mode == "http") {
 
     const bucketName = config.bucket
 
-    async function interAck(bandwidth: { dumber: number }, aborti: AbortController, connectionID: string, inSeq: string) {
-        while (mode == "s3" ? !(aborti.signal.aborted) : true) {
-            try {
-                logger("Err?")
-                let bod: Uint8Array<ArrayBufferLike>
-                if (config.minimalClient) {
-                    const data = await sclient.getObject(`proxyband,${connectionID}/${inSeq}`)
-                    bod = new Uint8Array(await data.arrayBuffer())
-                } else {
-                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `proxyband,${connectionID}/${inSeq}` }))
-                    bod = await data.Body!.transformToByteArray()
-                }
-                bandwidth.dumber = parseInt(bod.toString())
-                logger("No Err?")
-                await new Promise((resolve) => setTimeout(resolve, 1000))
-            } catch (e) {
-                await new Promise((resolve) => setTimeout(resolve, 1000))
-                continue
-            }
-        }
-    }
-
     let conn: Redis | null
     if (mode != 's3') {
         if (config.tls == "")
@@ -751,7 +729,7 @@ if (mode == "http") {
 
                 }
 
-                if (mode != "s3" && config.pingAllT)
+                if (mode == "redis" && config.pingAllT)
                     try {
                         await blconn1!.ping()
                         await ackconn!.ping()
@@ -760,7 +738,7 @@ if (mode == "http") {
                     }
 
                 let pinger: NodeJS.Timeout | null
-                if (mode != "s3" && config.pingAllT)
+                if (mode == "redis" && config.pingAllT)
                     pinger = setInterval(async () => {
                         try {
                             await blconn1!.ping()
@@ -769,11 +747,53 @@ if (mode == "http") {
                             clearInterval(pinger!)
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
+                            clearInterval(interv!)
                             sockets.delete(connectionID)
                         }
                     }, 10000)
 
                 let bandwidth = { dumber: 512 * 1024 }
+                const bandwidthQueue = new PQueue({ concurrency: 1 })
+                const interv = mode == "redis" ? setInterval(async () => {
+                    let buffered: Uint8Array<ArrayBufferLike> | undefined
+                    if (mode == "redis") {
+                        buffered = (await ackconn!.brpopBuffer(`ack,${connectionID}`, 0))?.[1]
+                        if (!buffered) {
+                            logger("Buffered issue")
+                            return
+                        }
+                        const extractIvACK = buffered!.subarray(0, 12)
+                        const tagACK = buffered!.subarray(12, 28)
+                        const encryptedChunkACK = buffered!.subarray(28)
+                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIvACK)
+                        decipherACK.setAuthTag(tagACK)
+                        const decryptedChunkACK = Buffer.concat([decipherACK.update(encryptedChunkACK), decipherACK.final()])
+                        bandwidthQueue.add(() => bandwidth.dumber = parseInt(decryptedChunkACK.toString('utf8')))
+                    }
+                }, 1000) : null
+                if (mode == "s3")
+                    setImmediate(async () => {
+                        while (!(aborti.signal.aborted)) {
+                            try {
+                                logger("Err?")
+                                let bod: Uint8Array<ArrayBufferLike>
+                                if (config.minimalClient) {
+                                    const data = await sclient.getObject(`proxyband,${connectionID}/${inSeq}`)
+                                    bod = new Uint8Array(await data.arrayBuffer())
+                                } else {
+                                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `proxyband,${connectionID}/${inSeq}` }))
+                                    bod = await data.Body!.transformToByteArray()
+                                }
+                                bandwidth.dumber = parseInt(bod.toString())
+                                logger("No Err?")
+                                await new Promise((resolve) => setTimeout(resolve, 1000))
+                            } catch (e) {
+                                await new Promise((resolve) => setTimeout(resolve, 1000))
+                                continue
+                            }
+                        }
+                    })
+
                 let inSeq = "0"
                 let outSeq = "0"
                 logger("This aborti")
@@ -782,7 +802,7 @@ if (mode == "http") {
                 while (mode == "s3" ? !(aborti.signal.aborted) : true) {
                     let request: Buffer | undefined
                     if (mode != "s3") {
-                        request = (await blconn1!.brpopBuffer(`proxy,${connectionID}`, 0))?.[1]
+                        request = (await blconn1!.brpopBuffer(`proxy,${connectionID}/${inSeq}`, 0))?.[1]
                     } else {
                         logger(`proxy,${connectionID}/${inSeq}`)
                         request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti)
@@ -792,11 +812,12 @@ if (mode == "http") {
                         logger("Request issue")
                         sockets.get(connectionID)?.socket?.end()
                         sockets.delete(connectionID)
-                        if (mode != "s3") {
+                        if (mode == "redis") {
                             clearInterval(pinger!)
                             await blconn1!.del(`appserver,${connectionID}`)
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
+                            clearInterval(interv!)
                         } else {
                             if (config.minimalClient)
                                 sclient.putObject(`dead/${connectionID}`, "0")
@@ -826,40 +847,20 @@ if (mode == "http") {
                             sockets.delete(connectionID)
                             aborti.abort()
                             clearInterval(pinger!)
+                            clearInterval(interv!)
                             await blconn1!.del(`proxy,${connectionID}`)
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
                             break
                         }
-                        realMsg = decryptedChunk
+                        const newVersion = decryptedChunk.subarray(0, 10)
+                        inSeq = newVersion.toString('hex')
+                        realMsg = decryptedChunk.subarray(10)
                     } else if (mode == "s3") {
                         logger("Ok this is")
                         const newVersion = request.subarray(0, 10)
                         inSeq = newVersion.toString('hex')
                         realMsg = request.subarray(10)
-                    }
-
-                    let buffered: Uint8Array<ArrayBufferLike> | undefined
-                    if (mode == "redis") {
-                        buffered = (await ackconn!.brpopBuffer(`ack,${connectionID}`, 0))?.[1]
-                        if (!buffered) {
-                            logger("Buffered issue")
-                            sockets.get(connectionID)?.socket?.end()
-                            sockets.delete(connectionID)
-                            clearInterval(pinger!)
-                            await blconn1!.del(`ack,${connectionID}`)
-                            blconn1!.quit().catch(() => { })
-                            ackconn!.quit().catch(() => { })
-                            break
-                        }
-                        const extractIvACK = buffered!.subarray(0, 12)
-                        const tagACK = buffered!.subarray(12, 28)
-                        const encryptedChunkACK = buffered!.subarray(28)
-                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIvACK)
-                        decipherACK.setAuthTag(tagACK)
-                        const decryptedChunkACK = Buffer.concat([decipherACK.update(encryptedChunkACK), decipherACK.final()])
-                        bandwidth.dumber = parseInt(decryptedChunkACK.toString('utf8'))
-
                     }
 
                     if (!sockets.has(connectionID)) {
@@ -885,7 +886,7 @@ if (mode == "http") {
                             const tag = cipher.getAuthTag()
                             if (mode != "s3") {
                                 logger("This shit")
-                                await conn!.lpush(`appserver,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
                                 logger("Got fucking done")
                             } else {
                                 logger("Ok before of this portion!")
@@ -905,7 +906,8 @@ if (mode == "http") {
                                     logger(`Problem with pushing appserver end ${reason}`, "error")
                                 }
                             }
-                            if (mode != "s3") {
+                            if (mode == "redis") {
+                                clearInterval(interv!)
                                 clearInterval(pinger!)
                                 blconn1!.quit().catch(() => { })
                                 ackconn!.quit().catch(() => { })
@@ -916,7 +918,8 @@ if (mode == "http") {
                         const appServer = net.createConnection(dstport, fastestWorkingIP)
                         appServer.on('end', () => {
                             logger("Server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaborti")
-                            if (mode != "s3") {
+                            if (mode == "redis") {
+                                clearInterval(interv!)
                                 clearInterval(pinger!)
                                 blconn1!.quit().catch(() => { })
                                 ackconn!.quit().catch(() => { })
@@ -946,7 +949,8 @@ if (mode == "http") {
                         })
                         if (!res) {
                             sockets.delete(connectionID)
-                            if (mode != "s3") {
+                            if (mode == "redis") {
+                                clearInterval(interv!)
                                 clearInterval(pinger!)
                                 blconn1!.quit().catch(() => { })
                                 ackconn!.quit().catch(() => { })
@@ -955,7 +959,7 @@ if (mode == "http") {
                         }
 
                         sockets.get(connectionID)?.socket?.write(realMsg!)
-                        interAck(bandwidth, aborti, connectionID, inSeq)
+
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
                         let pqueue = new PQueue({ concurrency: 1 })
@@ -971,25 +975,20 @@ if (mode == "http") {
                                 pqueue.add(async () => {
                                     if (length > bandwidth.dumber) { // bigger than 2mb
                                         let msg: Buffer<ArrayBuffer> | null
-                                        let newVersion: Buffer
-                                        if (mode != "s3")
-                                            msg = Buffer.concat(buffass)
-                                        else {
-                                            const concatious = Buffer.concat(buffass)
-                                            const preMsg = Buffer.alloc(10 + concatious.length)
-                                            const jerk = crypto.randomBytes(10)
-                                            newVersion = jerk
-                                            jerk.copy(preMsg, 0, 0, 10)
-                                            concatious.copy(preMsg, 10, 0)
-                                            msg = preMsg
-                                        }
+                                        const concatious = Buffer.concat(buffass)
+                                        const preMsg = Buffer.alloc(10 + concatious.length)
+                                        const jerk = crypto.randomBytes(10)
+                                        const newVersion: Buffer = jerk
+                                        jerk.copy(preMsg, 0, 0, 10)
+                                        concatious.copy(preMsg, 10, 0)
+                                        msg = preMsg
                                         const iv = crypto.randomBytes(12)
                                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
                                             logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
-                                            await conn!.lpush(`appserver,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
                                         } else {
                                             try {
                                                 if (config.minimalClient) {
@@ -1005,9 +1004,9 @@ if (mode == "http") {
                                             } catch (reason) {
                                                 logger(`Problem with pushing appserver batch ${reason}`, "error")
                                             }
-                                            outSeq = newVersion!.toString('hex')
-                                            logger("And it passed?")
                                         }
+                                        outSeq = newVersion!.toString('hex')
+                                        logger("And it passed?")
                                         buffass = []
                                         length = 0
                                     }
@@ -1017,25 +1016,20 @@ if (mode == "http") {
                                         return
                                     pqueue.add(async () => {
                                         let msg: Buffer<ArrayBuffer> | null
-                                        let newVersion: Buffer
-                                        if (mode != "s3")
-                                            msg = Buffer.concat(buffass)
-                                        else {
-                                            const concatious = Buffer.concat(buffass)
-                                            const preMsg = Buffer.alloc(10 + concatious.length)
-                                            const jerk = crypto.randomBytes(10)
-                                            newVersion = jerk
-                                            jerk.copy(preMsg, 0, 0, 10)
-                                            concatious.copy(preMsg, 10, 0)
-                                            msg = preMsg
-                                        }
+                                        const concatious = Buffer.concat(buffass)
+                                        const preMsg = Buffer.alloc(10 + concatious.length)
+                                        const jerk = crypto.randomBytes(10)
+                                        const newVersion = jerk
+                                        jerk.copy(preMsg, 0, 0, 10)
+                                        concatious.copy(preMsg, 10, 0)
+                                        msg = preMsg
                                         const iv = crypto.randomBytes(12)
                                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
                                             logger("YOU MEAN IM PUSHING TO THIS ASSHOLE?")
-                                            await conn!.lpush(`appserver,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
                                         } else {
                                             logger("Sending appserver chunk in timeout")
                                             try {
@@ -1052,9 +1046,9 @@ if (mode == "http") {
                                             } catch (reason) {
                                                 logger(`Problem with pushing appserver batch ${reason}`, "error")
                                             }
-                                            outSeq = newVersion!.toString('hex')
                                             logger("It passed so means the fucking version is now this " + outSeq)
                                         }
+                                        outSeq = newVersion!.toString('hex')
                                         buffass = []
                                         length = 0
                                     })
@@ -1091,7 +1085,6 @@ if (mode == "http") {
                             keepAlive: 10000,
                             tls: { servername: config.tls }
                         })
-
 
                     if (config.pingAllT)
                         setInterval(async () => {

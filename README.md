@@ -92,5 +92,6 @@ QA:
 MAYBE i add a mechanism that you can use both s3 and redis, like sending your chunks with redis database and getting them with s3 and backwards, maybe i add udp ip spoof tunneling
 
 TODO:
-- Iv shouldn't be just random, if provider changes chunks in message buses or even cdn fucks with it they can alert connections
-- key rotation and exchange
+- About Iv issue, Iv being just random in object storage is completely harmless, in redis and it can cause tls alert, in cdn too, we can fix cdn but about redis, well i have to apply the exact logic of object storage to it
+which is bullshit
+- key exchange

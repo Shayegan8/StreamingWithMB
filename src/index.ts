@@ -437,6 +437,20 @@ async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
     throw lastErr
 }
 
+function makeIv12Byte(n: bigint): Buffer {
+    let v = n
+    /**
+    * server starts from maxint
+    * client starts from 0
+    */
+    const alloced = Buffer.alloc(12)
+    for (let i = 0; i < 12; i++) {
+        alloced[i] = Number(v & 0xffn)
+        v <<= 8n
+    }
+    return alloced
+}
+
 const popperBuffer = async (key: string, connectionID: string, abrt: AbortController) => {
     let delay = 20
     for (let i = 0; i < 200; i++) {
@@ -461,6 +475,7 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
                 const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
                 bod = await data.Body!.transformToByteArray()
             }
+            // well we are consuming from server for sure with help of mb, so we should know the iv should not be in consumed ones,
             const extractIv = bod.subarray(0, 12)
             const tag = bod.subarray(12, 28)
             const encryptedChunk = bod.subarray(28)
@@ -489,7 +504,7 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
     }
 }
 
-const bandwidthChange = (rtt: { rtt: number }, rttQueue: PQueue, max: { bandwidth: number }, connectionID: string, dstaddr: string, dstport: string, response: Uint8Array<ArrayBufferLike>) => {
+const bandwidthChange = (rtt: { rtt: number }, rttQueue: PQueue, max: { bandwidth: number }, connectionID: string, dstaddr: string, inSeq: string, dstport: string, response: Uint8Array<ArrayBufferLike>) => {
     rttQueue.add(() => {
         const meseaured = Date.now() - rtt.rtt
         rtt.rtt = Date.now()
@@ -501,6 +516,18 @@ const bandwidthChange = (rtt: { rtt: number }, rttQueue: PQueue, max: { bandwidt
             max.bandwidth = Math.max(100 * 1024, max.bandwidth)
         }
         logger(`RTT ${connectionID}-${dstaddr}:${dstport} = ${String(Math.fround(meseaured / (1000))).slice(0, 5)}s for received packet with length of ${Math.fround(response.length / (1024 * 1024))}mb`, "info")
+        if (mode == "s3")
+            if (config.minimalClient)
+                sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max.bandwidth}`))
+            else
+                s3g.send(new PutObjectCommand({
+                    Bucket: bucketName,
+                    Key: `proxyband,${connectionID}/${inSeq}`,
+                    ACL: 'private',
+                    Body: Buffer.from(`${max.bandwidth}`),
+                })).catch((reason) => {
+                    logger(`Problem with pushing batch after informing ${reason}`, "error")
+                })
     })
 }
 
@@ -558,7 +585,6 @@ const server = net.createServer((socket) => {
                         const rttQueue = new PQueue({ concurrency: 1 })
                         let max = { bandwidth: 512 * 1024 }
                         let inSeq = "0"
-                        let sent = false
                         let inatervo: NodeJS.Timeout | null
                         socket.on('data', (data: Buffer) => {
                             if (timejerk)
@@ -570,7 +596,7 @@ const server = net.createServer((socket) => {
                                 pqueue.add(async () => {
                                     let msg: Buffer<ArrayBuffer> | null
                                     let newVersion: Buffer
-                                    if (mode == "redis" || mode == "http")
+                                    if (mode == "http")
                                         msg = Buffer.concat(buff)
                                     else {
                                         const concatious = Buffer.concat(buff)
@@ -589,13 +615,17 @@ const server = net.createServer((socket) => {
                                     if (mode == "http") {
                                         if (!httpAborter)
                                             httpAborter = new AbortController()
-                                        await rttQueue.add(() => rttObject.rtt = Date.now())
+                                        const useBand: { band: number } = { band: 0 }
+                                        await rttQueue.add(() => {
+                                            useBand.band = max.bandwidth
+                                            rttObject.rtt = Date.now()
+                                        })
                                         const shit = Buffer.concat([iv, tag, encryptedMsg])
                                         for (let i = 0; !httpAborter.signal.aborted && i != 20; i++) {
                                             const req = await impit.fetch(`https://${config.hostname}/dc`, {
                                                 headers: {
                                                     'cd': connectionID,
-                                                    'bd': `${max.bandwidth}`,
+                                                    'bd': `${useBand.band}`,
                                                     'Content-Type': 'application/octet-stream',
                                                     'Content-Length': `${shit.length}`
                                                 },
@@ -612,7 +642,9 @@ const server = net.createServer((socket) => {
                                         }
                                     } else if (mode == "redis") {
                                         logger("Real shit pack")
-                                        await redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        await rttQueue.add(() => rttObject.rtt = Date.now())
+                                        await redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        inSeq = newVersion!.toString('hex')
                                     } else {
                                         await rttQueue.add(() => rttObject.rtt = Date.now())
                                         if (config.minimalClient)
@@ -620,7 +652,7 @@ const server = net.createServer((socket) => {
                                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                                             })
                                         else
-                                        await s3g.send(new PutObjectCommand({
+                                            await s3g.send(new PutObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: `proxy,${connectionID}/${inSeq}`,
                                                 ACL: 'private',
@@ -634,18 +666,6 @@ const server = net.createServer((socket) => {
                                         inSeq = newVersion!.toString('hex')
                                     }
                                     buff = []
-                                    sent = true
-                                    if (mode == "redis") {
-                                        const msgACK = Buffer.from(`${max.bandwidth}`, 'binary')
-                                        const ivACK = crypto.randomBytes(12)
-                                        const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
-                                        const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
-                                        const tagACK = cipherACK.getAuthTag()
-                                        if (mode == "redis") {
-                                            await rttQueue.add(() => rttObject.rtt = Date.now())
-                                            await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
-                                        }
-                                    }
                                 })
                             }, 100)
                         })
@@ -665,10 +685,16 @@ const server = net.createServer((socket) => {
                         server_reply[9] = 0
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
-
                         logger("Informing for " + connectionID, "info")
                         const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP}`, 'binary')
-                        const iv = crypto.randomBytes(12)
+                        let iv: Buffer
+                        let savedIv: bigint
+                        if (mode != "http")
+                            iv = crypto.randomBytes(12)
+                        else {
+                            savedIv = (0n << 96n) - 1n // savedIv is for server 
+                            iv = makeIv12Byte(savedIv)
+                        }
                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                         const tag = cipher.getAuthTag()
@@ -717,17 +743,19 @@ const server = net.createServer((socket) => {
                         }
                         if (mode == "redis") {
                             inatervo = setInterval(async () => {
-                                if (!sent) {
-                                    sent = true
-                                    rttQueue.add(() => rttObject.rtt = Date.now())
-                                    const msgACK = Buffer.from(`${max.bandwidth}`, 'binary')
+                                    const useBand: { band: number } = { band: 0 }
+                                    await rttQueue.add(() => {
+                                        useBand.band = max.bandwidth
+                                        rttObject.rtt = Date.now()
+                                    })
+                                    const msgACK = Buffer.from(`${useBand.band}`, 'binary')
                                     const ivACK = crypto.randomBytes(12)
                                     const cipherACK = crypto.createCipheriv("aes-256-gcm", symmetricKey, ivACK)
                                     const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
                                     const tagACK = cipherACK.getAuthTag()
                                     await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
-                                }
-                            }, 100)
+                                
+                            }, 1000)
                         }
                         let blconn: Redis | null
 
@@ -797,9 +825,10 @@ const server = net.createServer((socket) => {
                                     })
                                 } else if (mode == "redis") {
                                     logger("Writing shitoo")
+                                    // this is problem
                                     redisOp((c) => c!.del(`ack,${connectionID}`))
                                     redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                    redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                 } else {
                                     try {
                                         if (config.minimalClient) {
@@ -858,17 +887,22 @@ const server = net.createServer((socket) => {
                                     logger("This loop ")
                                     if (blconn) {
                                         logger("Waiting")
-                                        response = (await blconn.brpopBuffer(`appserver,${connectionID}`, 0))?.[1]
+                                        response = (await blconn.brpopBuffer(`appserver,${connectionID}/${outSeq}`, 0))?.[1]
                                         logger("Unwait")
                                     }
-                                    else if (mode == "s3")
+                                    else if (mode == "s3") {
                                         response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl)
-                                    else { // https -> http
+                                    } else { // https -> http
+                                        const useBand: { band: number } = { band: 0 }
+                                        await rttQueue.add(() => {
+                                            useBand.band = max.bandwidth
+                                            rttObject.rtt = Date.now()
+                                        })
                                         const res = await impit.fetch(`http://${config.hostname}:8000/dc`, {
                                             method: "GET",
                                             headers: {
                                                 'cd': connectionID,
-                                                'bd': `${max.bandwidth}`,
+                                                'bd': `${useBand.band}`,
                                             }
                                         })
 
@@ -903,25 +937,12 @@ const server = net.createServer((socket) => {
                                             const tag = cipher.getAuthTag();
                                             redisOp((c) => c!.del(`ack,${connectionID}`))
                                             redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                            redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                         }
                                         socket.end()
                                         break
                                     }
-                                    sent = false
-                                    bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, `${DSTPORT}`, response)
-                                    if (mode == "s3")
-                                        if (config.minimalClient)
-                                            sclient.putObject(`proxyband,${connectionID}/${inSeq}`, Buffer.from(`${max.bandwidth}`))
-                                        else
-                                            s3g.send(new PutObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: `proxyband,${connectionID}/${inSeq}`,
-                                                ACL: 'private',
-                                                Body: Buffer.from(`${max.bandwidth}`),
-                                            })).catch((reason) => {
-                                                logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            })
+                                    bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, inSeq, `${DSTPORT}`, response)
                                     const extractIv = response!.subarray(0, 12)
                                     const tag = response!.subarray(12, 28)
                                     const encryptedChunk = response!.subarray(28)
@@ -929,7 +950,7 @@ const server = net.createServer((socket) => {
                                     decipher.setAuthTag(tag)
                                     let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                                     let version: string | null
-                                    if (mode == "s3") {
+                                    if (mode != "http") {
                                         version = decryptedChunk.subarray(0, 10).toString('hex')
                                         outSeq = version
                                         const realMsg = decryptedChunk.subarray(10)
@@ -954,7 +975,7 @@ const server = net.createServer((socket) => {
                                             const tag = cipher.getAuthTag()
                                             redisOp((c) => c!.del(`ack,${connectionID}`))
                                             redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                            redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                         }
                                         socket.end()
                                         break
@@ -971,7 +992,7 @@ const server = net.createServer((socket) => {
                                         const tag = cipher.getAuthTag()
                                         redisOp((c) => c!.del(`ack,${connectionID}`))
                                         redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                        redisOp((c) => c!.lpush(`proxy,${connectionID}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     } else if (mode == "s3") {
                                         try {
                                             if (config.minimalClient) {
