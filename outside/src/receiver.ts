@@ -13,6 +13,7 @@ import config from "../config.json" with {type: 'json'}
 
 const mode = config.mode
 const symmetricKey = Buffer.from(config.symmetricKey, "hex")
+
 const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number }>()
 
 function logger(param: string, type?: string) {
@@ -619,7 +620,7 @@ if (mode == "http") {
         } catch (e) {
         }
 
-    async function popperBuffer2(key: string, connectionID: string, ctl: AbortController) {
+    async function popperBuffer2(key: string, connectionID: string, ctl: AbortController, usingSymmetricKey: Buffer<ArrayBuffer>) {
         let dangoz = Date.now()
         let delay = 10
         for (let i = 0; i < 200; i++) {
@@ -651,7 +652,7 @@ if (mode == "http") {
                 const extractIv = bod.subarray(0, 12)
                 const tag = bod.subarray(12, 28)
                 const encryptedChunk = bod.subarray(28)
-                const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
+                const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
                 decipher.setAuthTag(tag)
                 const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                 const realMsg = decryptedChunk.subarray(10)
@@ -684,20 +685,23 @@ if (mode == "http") {
 
     const callback = (payload: Uint8Array<ArrayBufferLike>) => {
         setImmediate(async () => {
-            logger("Subarjerk")
-            const extractIv = payload.subarray(0, 12)
-            const tag = payload.subarray(12, 28)
-            const encryptedChunk = payload.subarray(28)
-            logger("Subarjerk after")
-            const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
-            decipher.setAuthTag(tag)
-            const decryptedChunk1 = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-            const things = decryptedChunk1.toString('utf8').split(',')!
-            const dstaddr = things[0]!
-            const dstport = parseInt(things[1]!)
-            const connectionID = things[2]!
-            const atyp = things[3]!
             try {
+                logger("Subarjerk")
+                const extractIv = payload.subarray(0, 12)
+                const tag = payload.subarray(12, 28)
+                const encryptedChunk = payload.subarray(28)
+                logger("Subarjerk after")
+                const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
+                decipher.setAuthTag(tag)
+                const decryptedChunk1 = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
+                const things = decryptedChunk1.toString('utf8').split(',')!
+                const dstaddr = things[0]!
+                const dstport = parseInt(things[1]!)
+                const connectionID = things[2]!
+                const atyp = things[3]!
+                const usingSymmetricKey = Buffer.from(things[4]!, 'hex')
+                logger("THE LENGTH " + usingSymmetricKey.length)
+
                 let blconn1: Redis | null
                 if (mode != "s3") {
                     if (config.tls == "")
@@ -765,7 +769,7 @@ if (mode == "http") {
                         const extractIvACK = buffered!.subarray(0, 12)
                         const tagACK = buffered!.subarray(12, 28)
                         const encryptedChunkACK = buffered!.subarray(28)
-                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIvACK)
+                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIvACK)
                         decipherACK.setAuthTag(tagACK)
                         const decryptedChunkACK = Buffer.concat([decipherACK.update(encryptedChunkACK), decipherACK.final()])
                         bandwidthQueue.add(() => bandwidth.dumber = parseInt(decryptedChunkACK.toString('utf8')))
@@ -805,7 +809,7 @@ if (mode == "http") {
                         request = (await blconn1!.brpopBuffer(`proxy,${connectionID}/${inSeq}`, 0))?.[1]
                     } else {
                         logger(`proxy,${connectionID}/${inSeq}`)
-                        request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti)
+                        request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti, usingSymmetricKey)
                     }
                     logger("IS this because of that proxy, shit?")
                     if (!request) {
@@ -837,7 +841,7 @@ if (mode == "http") {
                         const extractIv = request!.subarray(0, 12)
                         const tag = request!.subarray(12, 28)
                         const encryptedChunk = request!.subarray(28)
-                        const decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
+                        const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
                         decipher.setAuthTag(tag)
                         const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                         logger("The version now we want after " + inSeq)
@@ -881,7 +885,7 @@ if (mode == "http") {
                                 msg = preMsg
                             }
                             const iv = crypto.randomBytes(12)
-                            const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                             const tag = cipher.getAuthTag()
                             if (mode != "s3") {
@@ -983,7 +987,7 @@ if (mode == "http") {
                                         concatious.copy(preMsg, 10, 0)
                                         msg = preMsg
                                         const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
@@ -1024,7 +1028,7 @@ if (mode == "http") {
                                         concatious.copy(preMsg, 10, 0)
                                         msg = preMsg
                                         const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
@@ -1059,6 +1063,7 @@ if (mode == "http") {
                         sockets.get(connectionID)?.socket?.write(realMsg!)
                 }
             } catch (e) {
+                logger(e as any)
             }
         })
     }
