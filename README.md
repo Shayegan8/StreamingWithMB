@@ -10,9 +10,6 @@ This is a really simple VPN that uses Redis or AWS S3 Object storage as message 
 For backpressure and authentication you should use an api like this [https://github.com/Shayegan8/secap](https://github.com/Shayegan8/secap)
 I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway
 
-# Security
-Only security issue i know is u dont exchange key in http mode
-
 # Installation
 Put outside directory in your vps and run these commands
 ```
@@ -84,4 +81,7 @@ QA:
 MAYBE i add a mechanism that you can use both s3 and redis, like sending your chunks with redis database and getting them with s3 and backwards, maybe i add udp ip spoof tunneling
 
 TODO:
-- better logging, key exchange
+- better logging
+- Key exchange should be with pub/priv keys making a symmetric key with exchange in each connection and also we should have a timer for doing this same thing for global symmetric key
+- We should rely on iv for our encryption, because if someone just hijack our packet (in s3 and redis) It can ddos us by doing unneccessary cpu usage of decryption in our data listener 
+- Iv shouldn't be random because it can collide, like if we have same ivs with same key they can decrypt chunks
