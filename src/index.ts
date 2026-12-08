@@ -375,7 +375,6 @@ if (mode == "redis") {
             conn?.quit()
             conn = newConn
         })
-        time = crypto.randomInt(60000) % 30000 + 30001
     }, time)
 }
 
@@ -992,6 +991,7 @@ const server = net.createServer((socket) => {
                                     socket?.write(decryptedChunk)
                                 } catch (error) {
                                     logger("Error here because of shit of !response " + error)
+                                    console.log(error as any)
                                     if (mode == "redis") {
                                         clearInterval(pinger!)
                                         const msg = Buffer.from('end', 'binary')
