@@ -3,7 +3,7 @@ This is a really simple VPN that uses Redis or AWS S3 Object storage as message 
 
 # Features
 - It uses chrome fingerprints for s3 and http modes
-- Redis connection reconnect every 30 between 60 second
+- Redis connection reconnect every n second
 - Each connection exchanges key in redis and s3 mode from first
 
 # Important
