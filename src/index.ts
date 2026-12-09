@@ -10,80 +10,8 @@ import { buildQueryString } from '@smithy/querystring-builder'
 import { Impit } from 'impit'
 import { Readable } from 'stream'
 import { HttpResponse } from '@smithy/protocol-http'
-import tls from 'node:tls'
 const mode = config.mode
-if (mode == "s3" && !config.minimalClient) {
-    const origFetch = globalThis.fetch
 
-    async function toBytes(body: unknown): Promise<Uint8Array | string | undefined> {
-        if (body == null) return undefined
-        if (typeof body === 'string') return body
-        if (body instanceof Uint8Array) return body
-        if (body instanceof ArrayBuffer) return new Uint8Array(body)
-        if (typeof Blob !== 'undefined' && body instanceof Blob)
-            return new Uint8Array(await body.arrayBuffer())
-        if (body instanceof URLSearchParams) return body.toString()
-        // Node Readable stream or Web ReadableStream
-        if (typeof (body as any).getReader === 'function')
-            return new Uint8Array(await new Response(body as ReadableStream).arrayBuffer())
-        if (typeof (body as any)[Symbol.asyncIterator] === 'function') {
-            const chunks: Buffer[] = []
-            for await (const chunk of body as AsyncIterable<Uint8Array>)
-                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-            return Buffer.concat(chunks)
-        }
-        throw new Error(`Unsupported body type: ${Object.prototype.toString.call(body)}`)
-    }
-
-    globalThis.fetch = (async (input: any, init: any = {}) => {
-        const isReq = input instanceof Request
-        const url = isReq ? input.url : typeof input === 'string' ? input : String(input)
-
-        if (!url.includes(config.hostname))
-            return origFetch(input, init)
-
-        const method = init.method ?? (isReq ? input.method : 'GET')
-
-        const headers: Record<string, string> = {}
-        const srcHeaders = init.headers ?? (isReq ? input.headers : undefined)
-        if (srcHeaders) {
-            const entries = srcHeaders instanceof Headers ? srcHeaders.entries() : Object.entries(srcHeaders)
-            for (const [k, v] of entries) headers[k] = v as string
-        }
-
-        const rawBody = init.body !== undefined ? init.body : isReq ? input.body : undefined
-        const bodyBytes = rawBody != null
-            ? await toBytes(rawBody)
-            : isReq && method !== 'GET' && method !== 'HEAD'
-                ? await toBytes(await input.arrayBuffer())
-                : undefined
-
-        // Remove whatever length header the caller set, then set the REAL one
-        // from the bytes we're actually about to send — never just delete it.
-        for (const k of Object.keys(headers))
-            if (k.toLowerCase() === 'content-length') delete headers[k]
-
-        let plainBody: Uint8Array | string | undefined = bodyBytes
-        if (bodyBytes instanceof Uint8Array && !(bodyBytes instanceof ArrayBuffer))
-            plainBody = new Uint8Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)
-        try {
-            const res = await impit.fetch(url, { method, headers, body: plainBody as any })
-            if (!res.ok)
-                console.error(`${typeof bodyBytes === 'string' ? Buffer.byteLength(bodyBytes) : bodyBytes?.length} S3 FETCH FAILED`, method, url, res.status, await res.clone().text())
-            return res
-        } catch (err) {
-            console.error('S3 FETCH THREW', method, url, err)
-            throw err
-        }
-    }) as typeof fetch
-
-    const origConnect = tls.connect;
-    (tls as any).connect = function (this: any, ...args: any[]) {
-        const opts = typeof args[0] === 'object' ? args[0] : (args[1] ?? {})
-        const host = String(opts.servername ?? opts.host ?? '')
-        return origConnect.apply(this, args as any)
-    }
-}
 const impit = new Impit({ browser: 'chrome' })
 
 class ImpitHandler {
@@ -436,6 +364,69 @@ async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
     throw lastErr
 }
 
+let serverPublicPKey: crypto.KeyObject
+const serverPublicPKeyQueue = new PQueue({ concurrency: 1 })
+setImmediate(async () => {
+    while (true) {
+        try {
+            await serverPublicPKeyQueue.add(async () => {
+                logger("Waiting for PKey", "info")
+                if (mode == "redis") {
+                    serverPublicPKey = crypto.createPublicKey({
+                        key: { kty: 'OKP', crv: 'X25519', x: ((await redisOp((c) => c!.brpopBuffer('pkey')))?.[1]!).toString('base64url') },
+                        format: 'jwk',
+                    })
+                    logger("Done", "info")
+                    const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
+                    await redisOp((c) => c!.lpush('hmacPkey', hmac))
+                } else {
+                    for (let i = 0; i < 60; i++) {
+                        try {
+                            if (config.minimalClient) {
+                                const data = await sclient.getObject(`pkey`)
+                                serverPublicPKey = crypto.createPublicKey({
+                                    key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(new Uint8Array(await data.arrayBuffer())).toString('base64url') },
+                                    format: 'jwk',
+                                })
+
+                            } else {
+                                const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey` }))
+                                serverPublicPKey = crypto.createPublicKey({
+                                    key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.Body!.transformToByteArray()).toString('base64url') },
+                                    format: 'jwk',
+                                })
+
+                            }
+                            logger("Done", "info")
+                            break
+                        } catch (e) {
+                            await new Promise((resolve) => setTimeout(resolve, 500))
+                            continue
+                        }
+                    }
+                    const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
+                    if (config.minimalClient)
+                        await sclient.putObject(`hmacPKey`, hmac).catch((reason) => {
+                            logger(`Problem with pushing batch after informing ${reason}`, "error")
+                        })
+                    else
+                        await s3g.send(new PutObjectCommand({
+                            Bucket: bucketName,
+                            Key: `pkey`,
+                            ACL: 'private',
+                            Body: hmac,
+                        })).catch((reason) => {
+                            logger(`Problem with pushing batch after informing ${reason}`, "error")
+                        })
+                }
+            })
+        } catch (e) {
+            logger(e as any)
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300000))
+    }
+})
+
 function makeIv12Byte(n: bigint): Buffer {
     let v = n
     /**
@@ -585,6 +576,14 @@ const server = net.createServer((socket) => {
                         let max = { bandwidth: 512 * 1024 }
                         let inSeq = "0"
                         let inatervo: NodeJS.Timeout | null
+                        let clientIv = 0n
+                        let clientAIv = 0n
+                        const clientIvQueue = new PQueue({ concurrency: 1 })
+                        const clientAIvQueue = new PQueue({ concurrency: 1 })
+                        let iv = makeIv12Byte(clientIv)
+                        let aiv = makeIv12Byte(clientAIv)
+                        let serverAiv = (0n << 96n) - 1n
+                        let serverIv = (0n << 96n) - 1n
                         socket.on('data', (data: Buffer) => {
                             if (timejerk)
                                 clearTimeout(timejerk)
@@ -595,23 +594,11 @@ const server = net.createServer((socket) => {
                                 pqueue.add(async () => {
                                     let msg: Buffer<ArrayBuffer> | null
                                     let newVersion: Buffer
-                                    if (mode == "http")
-                                        msg = Buffer.concat(buff)
-                                    else {
-                                        const concatious = Buffer.concat(buff)
-                                        const preMsg = Buffer.alloc(10 + concatious.length)
-                                        const jerk = crypto.randomBytes(10)
-                                        newVersion = jerk
-                                        jerk.copy(preMsg, 0)
-                                        concatious.copy(preMsg, 10, 0)
-                                        msg = preMsg
-                                    }
-
-                                    const iv = crypto.randomBytes(12)
-                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
-                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                    const tag = cipher.getAuthTag()
                                     if (mode == "http") {
+                                        msg = Buffer.concat(buff)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                        const tag = cipher.getAuthTag()
                                         if (!httpAborter)
                                             httpAborter = new AbortController()
                                         const useBand: { band: number } = { band: 0 }
@@ -639,32 +626,49 @@ const server = net.createServer((socket) => {
                                                 break
                                             }
                                         }
-                                    } else if (mode == "redis") {
-                                        logger("Real shit pack")
-                                        await rttQueue.add(() => rttObject.rtt = Date.now())
-                                        await redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                        inSeq = newVersion!.toString('hex')
                                     } else {
-                                        await rttQueue.add(() => rttObject.rtt = Date.now())
-                                        if (config.minimalClient)
-                                            sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
-                                                logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            })
-                                        else
-                                            await s3g.send(new PutObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: `proxy,${connectionID}/${inSeq}`,
-                                                ACL: 'private',
-                                                Body: Buffer.concat([iv, tag, encryptedMsg]),
-                                            })).catch((reason) => {
-                                                logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                            })
-                                        rttQueue.add(() => {
-                                            logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
+                                        const concatious = Buffer.concat(buff)
+                                        const preMsg = Buffer.alloc(10 + concatious.length)
+                                        await clientIvQueue.add(async () => {
+                                            if (clientIv > 0n)
+                                                iv = makeIv12Byte(clientIv)
+                                            clientIv += 1n
+                                            const jerk = crypto.randomBytes(10)
+                                            newVersion = jerk
+                                            jerk.copy(preMsg, 0)
+                                            concatious.copy(preMsg, 10, 0)
+                                            msg = preMsg
+                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                            const tag = cipher.getAuthTag()
+                                            if (mode == "redis") {
+                                                logger("Real shit pack")
+                                                await rttQueue.add(() => rttObject.rtt = Date.now())
+                                                await redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                                inSeq = newVersion!.toString('hex')
+                                            } else {
+                                                await rttQueue.add(() => rttObject.rtt = Date.now())
+                                                if (config.minimalClient)
+                                                    sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                                        logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                                    })
+                                                else
+                                                    await s3g.send(new PutObjectCommand({
+                                                        Bucket: bucketName,
+                                                        Key: `proxy,${connectionID}/${inSeq}`,
+                                                        ACL: 'private',
+                                                        Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                                    })).catch((reason) => {
+                                                        logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                                    })
+                                                rttQueue.add(() => {
+                                                    logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
+                                                })
+                                                inSeq = newVersion!.toString('hex')
+                                            }
+                                            buff = []
                                         })
-                                        inSeq = newVersion!.toString('hex')
                                     }
-                                    buff = []
                                 })
                             }, 100)
                         })
@@ -685,17 +689,14 @@ const server = net.createServer((socket) => {
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
-                        const usingSymmetricKey = crypto.randomBytes(32)
-                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${Buffer.from(usingSymmetricKey).toString('hex')}`, 'binary')
-                        let iv: Buffer
-                        const clientIvQueue = new PQueue({ concurrency: 1 })
-                        let clientIv: bigint
-                        if (mode != "http")
-                            iv = crypto.randomBytes(12)
-                        else {
-                            await clientIvQueue.add(() => clientIv = 0n)
-                            iv = makeIv12Byte(clientIv!)
-                        }
+                        const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519')
+                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${publicKey.export({ format: 'jwk' }).x!}`)
+                        const dh = crypto.diffieHellman({
+                            publicKey: serverPublicPKey, privateKey: privateKey
+                        })
+                        const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, Buffer.alloc(0), 'normal', 32))
+                        const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh, Buffer.alloc(0), 'ack', 32))
+
                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                         const tag = cipher.getAuthTag()
@@ -750,12 +751,16 @@ const server = net.createServer((socket) => {
                                     rttObject.rtt = Date.now()
                                 })
                                 const msgACK = Buffer.from(`${useBand.band}`, 'binary')
-                                const ivACK = crypto.randomBytes(12)
+                                await clientAIvQueue.add(async () => {
+                                    if (clientAIv > 0n)
+                                        aiv = makeIv12Byte(clientAIv)
+                                    clientAIv += 1n
+                                    const cipherACK = crypto.createCipheriv("aes-256-gcm", usingSymmetricKeyACK, aiv)
+                                    const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
+                                    const tagACK = cipherACK.getAuthTag()
+                                    await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([aiv, tagACK, encryptedMsgACK])))
 
-                                const cipherACK = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, ivACK)
-                                const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
-                                const tagACK = cipherACK.getAuthTag()
-                                await redisOp((c) => c!.lpush(`ack,${connectionID}`, Buffer.concat([ivACK, tagACK, encryptedMsgACK])))
+                                })
 
                             }, 1000)
                         }
@@ -809,57 +814,54 @@ const server = net.createServer((socket) => {
                             await pqueue.add(async () => {
                                 logger(`Sending half close signal to proxy,${connectionID}`, "info")
                                 const msg = Buffer.from('end', 'binary')
-                                let iv: Buffer
-                                if (mode != "http")
-                                    iv = crypto.randomBytes(12)
-                                else {
-                                    await clientIvQueue.add(() => clientIv += 1n)
-                                    iv = makeIv12Byte(clientIv)
-                                }
-                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
-                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                const tag = cipher.getAuthTag()
-                                if (mode == "http") {
-                                    httpAborter?.abort()
-                                    const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                    await impit.fetch(`https://${config.hostname}/end`, {
-                                        method: 'POST',
-                                        headers: {
-                                            'cd': connectionID,
-                                            'Content-Type': 'application/octet-stream',
-                                            'Content-Length': `${shit.length}`
-                                        },
-                                        body: shit
-                                    })
-                                } else if (mode == "redis") {
-                                    logger("Writing shitoo")
-                                    // this is problem
-                                    redisOp((c) => c!.del(`ack,${connectionID}`))
-                                    redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                    redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                } else {
-                                    try {
-                                        if (config.minimalClient) {
-                                            sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                            sclient.putObject(`dead/${connectionID}`, "0")
-                                        } else {
-                                            s3g.send(new PutObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: `proxy,${connectionID}/${inSeq}`,
-                                                ACL: 'private',
-                                                Body: Buffer.concat([iv, tag, encryptedMsg]),
-                                            }))
-                                            s3g.send(new PutObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: `dead/${connectionID}`,
-                                                ACL: 'private',
-                                                Body: "0",
-                                            }))
+                                await clientIvQueue.add(async () => {
+                                    if (clientIv > 0n)
+                                        iv = makeIv12Byte(clientIv)
+                                    clientIv += 1n
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                    const tag = cipher.getAuthTag()
+                                    if (mode == "http") {
+                                        httpAborter?.abort()
+                                        const shit = Buffer.concat([iv, tag, encryptedMsg])
+                                        await impit.fetch(`https://${config.hostname}/end`, {
+                                            method: 'POST',
+                                            headers: {
+                                                'cd': connectionID,
+                                                'Content-Type': 'application/octet-stream',
+                                                'Content-Length': `${shit.length}`
+                                            },
+                                            body: shit
+                                        })
+                                    } else if (mode == "redis") {
+                                        logger("Writing shitoo")
+                                        redisOp((c) => c!.del(`ack,${connectionID}`))
+                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                        redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    } else {
+                                        try {
+                                            if (config.minimalClient) {
+                                                sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                                sclient.putObject(`dead/${connectionID}`, "0")
+                                            } else {
+                                                s3g.send(new PutObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: `proxy,${connectionID}/${inSeq}`,
+                                                    ACL: 'private',
+                                                    Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                                }))
+                                                s3g.send(new PutObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: `dead/${connectionID}`,
+                                                    ACL: 'private',
+                                                    Body: "0",
+                                                }))
+                                            }
+                                        } catch (e) {
+                                            logger("Problem with s3g " + e, "error")
                                         }
-                                    } catch (e) {
-                                        logger("Problem with s3g " + e, "error")
                                     }
-                                }
+                                })
                                 if (pinger)
                                     clearInterval(pinger)
                                 if (inatervo)
@@ -899,7 +901,7 @@ const server = net.createServer((socket) => {
                                         logger("Unwait")
                                     }
                                     else if (mode == "s3") {
-                                        response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl, usingSymmetricKey)
+                                        response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl, usingSymmetricKey1)
                                     } else { // https -> http
                                         const useBand: { band: number } = { band: 0 }
                                         await rttQueue.add(() => {
@@ -938,23 +940,27 @@ const server = net.createServer((socket) => {
                                         if (mode == "s3") {
                                             ctl.abort()
                                         } else if (mode == "redis") {
-                                            const msg = Buffer.from('end', 'binary')
-                                            const iv = crypto.randomBytes(12)
-                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
-                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag();
-                                            redisOp((c) => c!.del(`ack,${connectionID}`))
-                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                            redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            await clientIvQueue.add(() => {
+                                                const msg = Buffer.from('end', 'binary')
+                                                if (clientIv > 0n)
+                                                    iv = makeIv12Byte(clientIv)
+                                                clientIv += 1n
+                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                                const tag = cipher.getAuthTag();
+                                                redisOp((c) => c!.del(`ack,${connectionID}`))
+                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                                redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            })
                                         }
                                         socket.end()
                                         break
                                     }
                                     bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, inSeq, `${DSTPORT}`, response)
-                                    const extractIv = response!.subarray(0, 12) //server iv will not be wrong, if it is it means cdn is hijacking connection                              
+                                    const extractIv = response!.subarray(0, 12)
                                     const tag = response!.subarray(12, 28)
                                     const encryptedChunk = response!.subarray(28)
-                                    const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
+                                    const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey1, extractIv)
                                     decipher.setAuthTag(tag)
                                     let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                                     let version: string | null
@@ -976,14 +982,18 @@ const server = net.createServer((socket) => {
                                         if (mode == "s3") {
                                             ctl.abort()
                                         } else {
-                                            const msg = Buffer.from('end', 'binary')
-                                            const iv = crypto.randomBytes(12)
-                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
-                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag()
-                                            redisOp((c) => c!.del(`ack,${connectionID}`))
-                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                            redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            clientIvQueue.add(() => {
+                                                const msg = Buffer.from('end', 'binary')
+                                                if (clientIv > 0n)
+                                                    iv = makeIv12Byte(clientIv)
+                                                clientIv += 1n
+                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                                const tag = cipher.getAuthTag();
+                                                redisOp((c) => c!.del(`ack,${connectionID}`))
+                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                                redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            })
                                         }
                                         socket.end()
                                         break
@@ -994,45 +1004,57 @@ const server = net.createServer((socket) => {
                                     console.log(error as any)
                                     if (mode == "redis") {
                                         clearInterval(pinger!)
-                                        const msg = Buffer.from('end', 'binary')
-                                        const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
-                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                        const tag = cipher.getAuthTag()
-                                        redisOp((c) => c!.del(`ack,${connectionID}`))
-                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
-                                        redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        clientIvQueue.add(() => {
+                                            const msg = Buffer.from('end', 'binary')
+                                            if (clientIv > 0n)
+                                                iv = makeIv12Byte(clientIv)
+                                            clientIv += 1n
+                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                            const tag = cipher.getAuthTag();
+                                            redisOp((c) => c!.del(`ack,${connectionID}`))
+                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
+                                            redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                        })
                                     } else if (mode == "s3") {
-                                        try {
-                                            if (config.minimalClient) {
-                                                await sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                            } else {
-                                                await s3g.send(new PutObjectCommand({
-                                                    Bucket: bucketName,
-                                                    Key: `proxy,${connectionID}/${inSeq}`,
-                                                    ACL: 'private',
-                                                    Body: Buffer.concat([iv, tag, encryptedMsg]),
-                                                }))
+                                        await clientIvQueue.add(async () => {
+                                            try {
+                                                if (clientIv > 0n)
+                                                    iv = makeIv12Byte(clientIv)
+                                                clientIv += 1n
+                                                if (config.minimalClient) {
+                                                    await sclient.putObject(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                                } else {
+                                                    await s3g.send(new PutObjectCommand({
+                                                        Bucket: bucketName,
+                                                        Key: `proxy,${connectionID}/${inSeq}`,
+                                                        ACL: 'private',
+                                                        Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                                    }))
+                                                }
+                                            } catch (e) {
+                                                logger("Problem with s3g " + e, "error")
                                             }
-                                        } catch (e) {
-                                            logger("Problem with s3g " + e, "error")
-                                        }
+                                        })
                                     } else {
-                                        const msg = Buffer.from('end', 'binary')
-                                        await clientIvQueue.add(() => clientIv += 1n)
-                                        const iv = makeIv12Byte(clientIv)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
-                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                        const tag = cipher.getAuthTag()
-                                        const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                        await impit.fetch(`https://${config.hostname}/end`, {
-                                            method: 'POST',
-                                            headers: {
-                                                'cd': connectionID,
-                                                'Content-Type': 'application/octet-stream',
-                                                'Content-Length': `${shit.length}`
-                                            },
-                                            body: shit
+                                        await clientIvQueue.add(async () => {
+                                            const msg = Buffer.from('end', 'binary')
+                                            if (clientIv > 0n)
+                                                iv = makeIv12Byte(clientIv)
+                                            clientIv += 1n
+                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                            const tag = cipher.getAuthTag()
+                                            const shit = Buffer.concat([iv, tag, encryptedMsg])
+                                            await impit.fetch(`https://${config.hostname}/end`, {
+                                                method: 'POST',
+                                                headers: {
+                                                    'cd': connectionID,
+                                                    'Content-Type': 'application/octet-stream',
+                                                    'Content-Length': `${shit.length}`
+                                                },
+                                                body: shit
+                                            })
                                         })
                                     }
                                     if (inatervo)

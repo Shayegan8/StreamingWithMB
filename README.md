@@ -10,6 +10,9 @@ This is a really simple VPN that uses Redis or AWS S3 Object storage as message 
 For backpressure and authentication you should use an api like this [https://github.com/Shayegan8/secap](https://github.com/Shayegan8/secap)
 I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway
 
+# More Important
+Encryption sucks, in all manner
+
 # Installation
 Put outside directory in your vps and run these commands
 ```

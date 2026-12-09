@@ -1,5 +1,5 @@
 import net, { Socket } from 'net'
-import dns from 'dns/promises'
+import dns, { resolve } from 'dns/promises'
 import { Redis } from 'ioredis'
 import { exit } from 'process'
 import PQueue, { PriorityQueue, type QueueAddOptions } from 'p-queue'
@@ -612,6 +612,71 @@ if (mode == "http") {
         } catch (e) {
         }
 
+    let key = crypto.generateKeyPairSync('x25519')
+    let serverPrivateKey = key.privateKey
+    let serverPublicKey = key.publicKey
+    const KeyQueue = new PQueue({ concurrency: 1 })
+    // The use of pkey and privkey should be atomic? well that might suck? well sockets list is sync too
+    // So it dosent suck, so I consider the usage of privKey and pKey atomic and there shouldnt be any issue 
+    setImmediate(async () => {
+        while (true) {
+            await KeyQueue.add(async () => {
+                const serverPublicKeySend = Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')
+                const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(serverPublicKeySend).digest()
+                try {
+                    if (mode == "redis") {
+                        conn!.lpush(`pkey`, serverPublicKeySend)
+                        const clientHmac = await conn!.brpopBuffer('hmacPkey')
+                        if (!crypto.timingSafeEqual(clientHmac?.[1]!, hmac)) {
+                            logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
+                            exit(1)
+                        }
+                    } else {
+                        if (config.minimalClient)
+                            await sclient.putObject(`pkey`, serverPublicKeySend as Uint8Array<ArrayBuffer>).catch((reason) => {
+                                logger(`Problem with pushing batch after informing ${reason}`, "error")
+                            })
+                        else
+                            await s3.send(new PutObjectCommand({
+                                Bucket: bucketName,
+                                Key: `pkey`,
+                                ACL: 'private',
+                                Body: serverPublicKeySend,
+                            })).catch((reason) => {
+                                logger(`Problem with pushing batch after informing ${reason}`, "error")
+                            })
+                        let clientHmac: Uint8Array<ArrayBuffer> | Uint8Array<ArrayBufferLike>
+                        for (let i = 0; i < 60; i++) {
+                            try {
+                                if (config.minimalClient) {
+                                    const data = await sclient.getObject(`hmacPkey`)
+                                    clientHmac = new Uint8Array(await data.arrayBuffer())
+                                } else {
+                                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `hmacPkey` }))
+                                    clientHmac = await data.Body!.transformToByteArray()
+                                }
+                                if (!crypto.timingSafeEqual(clientHmac, hmac)) {
+                                    logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
+                                    exit(1)
+                                }
+                                break
+                            } catch (e) {
+                                await new Promise((resolve) => setTimeout(resolve, 500))
+                                continue
+                            }
+                        }
+                    }
+                } catch (e) {
+                    logger(e as any)
+                }
+                key = crypto.generateKeyPairSync('x25519')
+                serverPrivateKey = key.privateKey
+                serverPublicKey = key.publicKey
+            })
+            await new Promise((resolve) => setTimeout(resolve, 300000))
+        }
+    })
+
     async function popperBuffer2(key: string, connectionID: string, ctl: AbortController, usingSymmetricKey: Buffer<ArrayBuffer>) {
         let dangoz = Date.now()
         let delay = 10
@@ -679,6 +744,7 @@ if (mode == "http") {
         setImmediate(async () => {
             try {
                 logger("Subarjerk")
+                // Its for inform this can be random
                 const extractIv = payload.subarray(0, 12)
                 const tag = payload.subarray(12, 28)
                 const encryptedChunk = payload.subarray(28)
