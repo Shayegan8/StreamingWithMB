@@ -368,12 +368,13 @@ let serverPublicPKey: crypto.KeyObject
 const serverPublicPKeyQueue = new PQueue({ concurrency: 1 })
 setImmediate(async () => {
     while (true) {
-        try {
-            await serverPublicPKeyQueue.add(async () => {
+        await serverPublicPKeyQueue.add(async () => {
+            try {
+
                 logger("Waiting for PKey", "info")
                 if (mode == "redis") {
                     serverPublicPKey = crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: ((await redisOp((c) => c!.brpopBuffer('pkey')))?.[1]!).toString('base64url') },
+                        key: { kty: 'OKP', crv: 'X25519', x: ((await redisOp((c) => c!.brpopBuffer('pkey', 0)))?.[1]!).toString('base64url') },
                         format: 'jwk',
                     })
                     logger("Done", "info")
@@ -412,17 +413,17 @@ setImmediate(async () => {
                     else
                         await s3g.send(new PutObjectCommand({
                             Bucket: bucketName,
-                            Key: `pkey`,
+                            Key: `hmacPKey`,
                             ACL: 'private',
                             Body: hmac,
                         })).catch((reason) => {
                             logger(`Problem with pushing batch after informing ${reason}`, "error")
                         })
                 }
-            })
-        } catch (e) {
-            logger(e as any)
-        }
+            } catch (e) {
+                logger(e as any)
+            }
+        })
         await new Promise((resolve) => setTimeout(resolve, 300000))
     }
 })
@@ -464,27 +465,6 @@ const popperBuffer = async (key: string, connectionID: string, abrt: AbortContro
             } else {
                 const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
                 bod = await data.Body!.transformToByteArray()
-            }
-            // well we are consuming from server for sure with help of mb, so we should know the iv should not be in consumed ones,
-            const extractIv = bod.subarray(0, 12)
-            const tag = bod.subarray(12, 28)
-            const encryptedChunk = bod.subarray(28)
-            const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
-            decipher.setAuthTag(tag)
-            const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-            const realMsg = decryptedChunk.subarray(10)
-            if (!Buffer.from('end', 'binary').compare(realMsg)) {
-                abrt.abort()
-                if (config.minimalClient)
-                    sclient.putObject(`dead/${connectionID}`, "0")
-                else
-                    s3g.send(new PutObjectCommand({
-                        Bucket: bucketName,
-                        Key: `dead/${connectionID}`,
-                        ACL: 'private',
-                        Body: "0",
-                    }))
-                break
             }
             return bod
         } catch (e) {
@@ -584,6 +564,7 @@ const server = net.createServer((socket) => {
                         let aiv = makeIv12Byte(clientAIv)
                         let serverAiv = (0n << 96n) - 1n
                         let serverIv = (0n << 96n) - 1n
+                        const serverIVQueue = new PQueue({ concurrency: 1 })
                         socket.on('data', (data: Buffer) => {
                             if (timejerk)
                                 clearTimeout(timejerk)
@@ -690,12 +671,15 @@ const server = net.createServer((socket) => {
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
                         const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519')
-                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${publicKey.export({ format: 'jwk' }).x!}`)
-                        const dh = crypto.diffieHellman({
-                            publicKey: serverPublicPKey, privateKey: privateKey
+                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${publicKey.export({ format: 'jwk' }).x!},${serverPublicPKey.export({ format: 'jwk' }).x!}`)
+                        const dh: { dh: Buffer } = { dh: Buffer.from("") }
+                        await serverPublicPKeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
+                            dh.dh = crypto.diffieHellman({
+                                publicKey: serverPublicPKey, privateKey: privateKey
+                            })
                         })
-                        const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, Buffer.alloc(0), 'normal', 32))
-                        const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh, Buffer.alloc(0), 'ack', 32))
+                        const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'normal', 32))
+                        const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'ack', 32))
 
                         const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
@@ -791,9 +775,6 @@ const server = net.createServer((socket) => {
                                     clearInterval(pinger!)
                                     clearInterval(inatervo!)
                                     clearImmediate(imedo)
-                                    redisOp((c) => c!.del(`ack,${connectionID}`))
-                                    redisOp((c) => c!.del(`proxy,${connectionID}`))
-                                    redisOp((c) => c!.del(`appserver,${connectionID}`))
                                     socket.end()
                                 }
                             }, 10000)
@@ -835,8 +816,6 @@ const server = net.createServer((socket) => {
                                         })
                                     } else if (mode == "redis") {
                                         logger("Writing shitoo")
-                                        redisOp((c) => c!.del(`ack,${connectionID}`))
-                                        redisOp((c) => c!.del(`appserver,${connectionID}`))
                                         redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     } else {
                                         try {
@@ -881,16 +860,13 @@ const server = net.createServer((socket) => {
                                 clearInterval(pinger!)
                                 clearInterval(inatervo!)
                                 clearImmediate(imedo)
-                                redisOp((c) => c!.del(`ack,${connectionID}`))
-                                redisOp((c) => c!.del(`proxy,${connectionID}`))
-                                redisOp((c) => c!.del(`appserver,${connectionID}`))
                                 blconn!.disconnect(false)
                                 socket.end()
                             })
 
 
                         let outSeq = "0"
-                        const imedo = setImmediate(async () => { // this dosent need fuckQueue, connection should be smooth, other connection shouldnt work when the we are full
+                        const imedo = setImmediate(async () => {
                             while (!ctl.signal.aborted) {
                                 try {
                                     let response: ArrayBuffer | Uint8Array<ArrayBufferLike> | undefined
@@ -903,11 +879,8 @@ const server = net.createServer((socket) => {
                                     else if (mode == "s3") {
                                         response = await popperBuffer(`appserver,${connectionID}/${outSeq}`, connectionID, ctl, usingSymmetricKey1)
                                     } else { // https -> http
-                                        const useBand: { band: number } = { band: 0 }
-                                        await rttQueue.add(() => {
-                                            useBand.band = max.bandwidth
-                                            rttObject.rtt = Date.now()
-                                        })
+                                        const useBand: { band: number } = { band: max.bandwidth }
+                                        await rttQueue.add(() => rttObject.rtt = Date.now())
                                         const res = await impit.fetch(`http://${config.hostname}:8000/dc`, {
                                             method: "GET",
                                             headers: {
@@ -948,8 +921,6 @@ const server = net.createServer((socket) => {
                                                 const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
                                                 const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                                 const tag = cipher.getAuthTag();
-                                                redisOp((c) => c!.del(`ack,${connectionID}`))
-                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
                                                 redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                             })
                                         }
@@ -958,6 +929,39 @@ const server = net.createServer((socket) => {
                                     }
                                     bandwidthChange(rttObject, rttQueue, max, connectionID, DSTADDR, inSeq, `${DSTPORT}`, response)
                                     const extractIv = response!.subarray(0, 12)
+                                    let endit = false
+                                    await serverIVQueue.add(() => {
+                                        if (makeIv12Byte(serverIv).equals(extractIv))
+                                            serverIv -= 1n
+                                        else
+                                            endit = true
+                                    })
+                                    if (endit) {
+                                        logger(`This iv isnt fine, well we suppose no one do that unless someone has hand on connection, which makes connection unusable anyway because we cant know the true version so instead of decryption we just simply cleanup and break connection, fix your connection, contact your provider`, "error")
+                                        if (pinger)
+                                            clearInterval(pinger)
+                                        if (inatervo)
+                                            clearInterval(inatervo)
+                                        clearImmediate(imedo)
+                                        if (blconn)
+                                            blconn.quit().catch(() => { })
+                                        if (mode == "s3") {
+                                            ctl.abort()
+                                        } else if (mode == "redis") {
+                                            await clientIvQueue.add(() => {
+                                                const msg = Buffer.from('end', 'binary')
+                                                if (clientIv > 0n)
+                                                    iv = makeIv12Byte(clientIv)
+                                                clientIv += 1n
+                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                                const tag = cipher.getAuthTag();
+                                                redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                            })
+                                        }
+                                        socket.end()
+                                        break
+                                    }
                                     const tag = response!.subarray(12, 28)
                                     const encryptedChunk = response!.subarray(28)
                                     const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey1, extractIv)
@@ -990,8 +994,6 @@ const server = net.createServer((socket) => {
                                                 const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
                                                 const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                                 const tag = cipher.getAuthTag();
-                                                redisOp((c) => c!.del(`ack,${connectionID}`))
-                                                redisOp((c) => c!.del(`appserver,${connectionID}`))
                                                 redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                             })
                                         }
@@ -1012,8 +1014,6 @@ const server = net.createServer((socket) => {
                                             const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
                                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                             const tag = cipher.getAuthTag();
-                                            redisOp((c) => c!.del(`ack,${connectionID}`))
-                                            redisOp((c) => c!.del(`appserver,${connectionID}`))
                                             redisOp((c) => c!.lpush(`proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                         })
                                     } else if (mode == "s3") {
@@ -1096,6 +1096,7 @@ const finishCallback = async () => {
     if (conn) {
         logger("Flushing all")
         await conn.flushdb()
+        await conn.flushall()
     }
     logger("Goodbye", "info")
     exit(0)

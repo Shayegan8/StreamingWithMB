@@ -612,25 +612,36 @@ if (mode == "http") {
         } catch (e) {
         }
 
-    let key = crypto.generateKeyPairSync('x25519')
-    let serverPrivateKey = key.privateKey
-    let serverPublicKey = key.publicKey
+    let key: crypto.KeyPairExportResult<{}> = crypto.generateKeyPairSync('x25519')
+    let serverPrivateKey: crypto.KeyObject
+    let serverPublicKey: crypto.KeyObject
+    let serverPrivateKeyOld: crypto.KeyObject
+    let serverPublicKeyOld: crypto.KeyObject
     const KeyQueue = new PQueue({ concurrency: 1 })
     // The use of pkey and privkey should be atomic? well that might suck? well sockets list is sync too
     // So it dosent suck, so I consider the usage of privKey and pKey atomic and there shouldnt be any issue 
     setImmediate(async () => {
         while (true) {
             await KeyQueue.add(async () => {
+                if (serverPrivateKey && serverPublicKey) {
+                    serverPrivateKeyOld = key.privateKey
+                    serverPublicKeyOld = key.publicKey
+                    key = crypto.generateKeyPairSync('x25519')
+                }
+                serverPrivateKey = key.privateKey
+                serverPublicKey = key.publicKey
                 const serverPublicKeySend = Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')
                 const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(serverPublicKeySend).digest()
                 try {
                     if (mode == "redis") {
+                        logger("asb")
                         conn!.lpush(`pkey`, serverPublicKeySend)
-                        const clientHmac = await conn!.brpopBuffer('hmacPkey')
+                        const clientHmac = await conn!.brpopBuffer('hmacPkey', 0)
                         if (!crypto.timingSafeEqual(clientHmac?.[1]!, hmac)) {
                             logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
                             exit(1)
                         }
+                        logger("khar")
                     } else {
                         if (config.minimalClient)
                             await sclient.putObject(`pkey`, serverPublicKeySend as Uint8Array<ArrayBuffer>).catch((reason) => {
@@ -667,18 +678,15 @@ if (mode == "http") {
                         }
                     }
                 } catch (e) {
+                    logger("errorios")
                     logger(e as any)
                 }
-                key = crypto.generateKeyPairSync('x25519')
-                serverPrivateKey = key.privateKey
-                serverPublicKey = key.publicKey
             })
             await new Promise((resolve) => setTimeout(resolve, 300000))
         }
     })
 
-    async function popperBuffer2(key: string, connectionID: string, ctl: AbortController, usingSymmetricKey: Buffer<ArrayBuffer>) {
-        let dangoz = Date.now()
+    async function popperBuffer2(key: string, connectionID: string, ctl: AbortController) {
         let delay = 10
         for (let i = 0; i < 200; i++) {
             try {
@@ -698,39 +706,15 @@ if (mode == "http") {
                     break
                 }
                 logger("he?")
-                let bod: Uint8Array<ArrayBufferLike>
+                let bod: Buffer
                 if (config.minimalClient) {
                     const data = await sclient.getObject(key)
-                    bod = new Uint8Array(await data.arrayBuffer())
+                    bod = Buffer.from(new Uint8Array(await data.arrayBuffer()))
                 } else {
                     const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
-                    bod = await data.Body!.transformToByteArray()
+                    bod = Buffer.from(await data.Body!.transformToByteArray())
                 }
-                const extractIv = bod.subarray(0, 12)
-                const tag = bod.subarray(12, 28)
-                const encryptedChunk = bod.subarray(28)
-                const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
-                decipher.setAuthTag(tag)
-                const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-                const realMsg = decryptedChunk.subarray(10)
-                if (!Buffer.from('end', 'binary').compare(realMsg)) {
-                    logger("here/////")
-                    sockets.delete(connectionID)
-                    if (config.minimalClient)
-                        sclient.putObject(`dead/${connectionID}`, "0")
-                    else
-                        s3.send(new PutObjectCommand({
-                            Bucket: bucketName,
-                            Key: `dead/${connectionID}`,
-                            ACL: 'private',
-                            Body: "0",
-                        }))
-                    ctl.abort()
-                    break
-                }
-                logger(`It took me ${Date.now() - dangoz}ms to actually receive this`)
-                logger("Fucked?")
-                return decryptedChunk
+                return bod
             } catch (e) {
                 logger("waiting shit")
                 await new Promise(r => setTimeout(r, delay))
@@ -757,8 +741,43 @@ if (mode == "http") {
                 const dstport = parseInt(things[1]!)
                 const connectionID = things[2]!
                 const atyp = things[3]!
-                const usingSymmetricKey = Buffer.from(things[4]!, 'hex')
-                logger("THE LENGTH " + usingSymmetricKey.length)
+                const ourPublicKey = crypto.createPublicKey({
+                    key: { kty: 'OKP', crv: 'X25519', x: things[5]! }, // serverPublicKey
+                    format: 'jwk',
+                })
+                let clientIv = 0n
+                let clientAIv = 0n
+                const clientIvQueue = new PQueue({ concurrency: 1 })
+                const clientAIvQueue = new PQueue({ concurrency: 1 })
+                let serverIv = (0n << 96n) - 1n
+                let iv: Buffer
+                const serverIvQueue = new PQueue({ concurrency: 1 })
+                const dh: { dh: Buffer | boolean } = { dh: Buffer.from("") }
+                await KeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
+                    if (ourPublicKey.equals(serverPublicKey))
+                        dh.dh = crypto.diffieHellman({
+                            publicKey: crypto.createPublicKey({
+                                key: { kty: 'OKP', crv: 'X25519', x: things[4]! }, // clientPublicKey
+                                format: 'jwk',
+                            }), privateKey: serverPrivateKey
+                        })
+                    else if (ourPublicKey.equals(serverPublicKeyOld)) {
+                        dh.dh = crypto.diffieHellman({
+                            publicKey: crypto.createPublicKey({
+                                key: { kty: 'OKP', crv: 'X25519', x: things[4]! }, // clientPublicKey
+                                format: 'jwk',
+                            }), privateKey: serverPrivateKeyOld
+                        })
+                    } else
+                        dh.dh = false
+                })
+                if (!dh.dh)
+                    return // Well we got an inform that was saying wrong publicKey so we just drop everything
+
+                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, Buffer.alloc(0), 'normal', 32))
+                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, Buffer.alloc(0), 'ack', 32))
+
+                logger("THE LENGTH " + usingSymmetricKey1.length)
 
                 let blconn1: Redis | null
                 if (mode != "s3") {
@@ -824,10 +843,21 @@ if (mode == "http") {
                             logger("Buffered issue")
                             return
                         }
-                        const extractIvACK = buffered!.subarray(0, 12)
+                        const extractIvACK = buffered!.subarray(0, 12) // We except clientIv start from 0
+                        let bad = false
+                        await clientAIvQueue.add(() => {
+                            if (makeIv12Byte(clientAIv).equals(extractIvACK))
+                                clientAIv += 1n
+                            else
+                                bad = true
+                        })
+                        if (bad) {
+                            logger("We are under attack, ack iv dosent seem be good", "error")
+                            return
+                        }
                         const tagACK = buffered!.subarray(12, 28)
                         const encryptedChunkACK = buffered!.subarray(28)
-                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIvACK)
+                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKeyACK, extractIvACK)
                         decipherACK.setAuthTag(tagACK)
                         const decryptedChunkACK = Buffer.concat([decipherACK.update(encryptedChunkACK), decipherACK.final()])
                         bandwidthQueue.add(() => bandwidth.dumber = parseInt(decryptedChunkACK.toString('utf8')))
@@ -867,7 +897,7 @@ if (mode == "http") {
                         request = (await blconn1!.brpopBuffer(`proxy,${connectionID}/${inSeq}`, 0))?.[1]
                     } else {
                         logger(`proxy,${connectionID}/${inSeq}`)
-                        request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti, usingSymmetricKey)
+                        request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti)
                     }
                     logger("IS this because of that proxy, shit?")
                     if (!request) {
@@ -894,37 +924,40 @@ if (mode == "http") {
                         break
                     }
                     logger("After match, the version being used " + inSeq)
-                    let realMsg: Buffer
-                    if (mode == "redis") {
-                        const extractIv = request!.subarray(0, 12)
-                        const tag = request!.subarray(12, 28)
-                        const encryptedChunk = request!.subarray(28)
-                        const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey, extractIv)
-                        decipher.setAuthTag(tag)
-                        const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-                        logger("The version now we want after " + inSeq)
-                        if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
-                            logger("Freeing memory from client")
-                            sockets.get(connectionID)?.socket?.end()
-                            sockets.delete(connectionID)
-                            aborti.abort()
-                            clearInterval(pinger!)
-                            clearInterval(interv!)
-                            await blconn1!.del(`proxy,${connectionID}`)
-                            blconn1!.quit().catch(() => { })
-                            ackconn!.quit().catch(() => { })
-                            break
-                        }
-                        const newVersion = decryptedChunk.subarray(0, 10)
-                        inSeq = newVersion.toString('hex')
-                        realMsg = decryptedChunk.subarray(10)
-                    } else if (mode == "s3") {
-                        logger("Ok this is")
-                        const newVersion = request.subarray(0, 10)
-                        inSeq = newVersion.toString('hex')
-                        realMsg = request.subarray(10)
+                    const extractIv = request!.subarray(0, 12)
+                    let bad = false
+                    await clientIvQueue.add(() => {
+                        logger(`makeIv: ${makeIv12Byte(clientIv).toString('hex')}\nextractIv: ${extractIv.toString('hex')}`)
+                        if (makeIv12Byte(clientIv).equals(extractIv))
+                            clientIv += 1n
+                        else
+                            bad = true
+                    })
+                    if (bad) {
+                        logger("We are under attack, iv dosent seem be good", "error")
+                        return
                     }
-
+                    const tag = request!.subarray(12, 28)
+                    const encryptedChunk = request!.subarray(28)
+                    const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey1, extractIv)
+                    decipher.setAuthTag(tag)
+                    const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
+                    logger("The version now we want after " + inSeq)
+                    if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
+                        logger("Freeing memory from client")
+                        sockets.get(connectionID)?.socket?.end()
+                        sockets.delete(connectionID)
+                        aborti.abort()
+                        clearInterval(pinger!)
+                        clearInterval(interv!)
+                        await blconn1!.del(`proxy,${connectionID}`)
+                        blconn1!.quit().catch(() => { })
+                        ackconn!.quit().catch(() => { })
+                        break
+                    }
+                    const newVersion = decryptedChunk.subarray(0, 10)
+                    inSeq = newVersion.toString('hex')
+                    const realMsg = decryptedChunk.subarray(10)
                     if (!sockets.has(connectionID)) {
                         let fastestWorkingIP: string | undefined
                         if (atyp === "3")
@@ -942,25 +975,29 @@ if (mode == "http") {
                                 preMsg.write('end', 10)
                                 msg = preMsg
                             }
-                            const iv = crypto.randomBytes(12)
-                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
+                            let ivCopy: Buffer
+                            await serverIvQueue.add(() => {
+                                iv = makeIv12Byte(serverIv--)
+                                ivCopy = iv
+                            })
+                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                             const tag = cipher.getAuthTag()
                             if (mode != "s3") {
                                 logger("This shit")
-                                await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                 logger("Got fucking done")
                             } else {
                                 logger("Ok before of this portion!")
                                 try {
                                     if (config.minimalClient) {
-                                        await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                        await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                     } else {
                                         await s3.send(new PutObjectCommand({
                                             Bucket: bucketName,
                                             Key: `appserver,${connectionID}/${outSeq}`,
                                             ACL: 'private',
-                                            Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                            Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
                                         }))
                                     }
                                     logger("The version is now " + outSeq)
@@ -1044,23 +1081,27 @@ if (mode == "http") {
                                         jerk.copy(preMsg, 0, 0, 10)
                                         concatious.copy(preMsg, 10, 0)
                                         msg = preMsg
-                                        const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
+                                        let ivCopy: Buffer
+                                        await serverIvQueue.add(() => {
+                                            iv = makeIv12Byte(serverIv--)
+                                            ivCopy = iv
+                                        })
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
                                             logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
-                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                         } else {
                                             try {
                                                 if (config.minimalClient) {
-                                                    await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                                    await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                                 } else {
                                                     await s3.send(new PutObjectCommand({
                                                         Bucket: bucketName,
                                                         Key: `appserver,${connectionID}/${outSeq}`,
                                                         ACL: 'private',
-                                                        Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                                        Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
                                                     }))
                                                 }
                                             } catch (reason) {
@@ -1085,24 +1126,28 @@ if (mode == "http") {
                                         jerk.copy(preMsg, 0, 0, 10)
                                         concatious.copy(preMsg, 10, 0)
                                         msg = preMsg
-                                        const iv = crypto.randomBytes(12)
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey, iv)
+                                        let ivCopy: Buffer
+                                        await serverIvQueue.add(() => {
+                                            iv = makeIv12Byte(serverIv--)
+                                            ivCopy = iv
+                                        })
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
                                             logger("YOU MEAN IM PUSHING TO THIS ASSHOLE?")
-                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                         } else {
                                             logger("Sending appserver chunk in timeout")
                                             try {
                                                 if (config.minimalClient) {
-                                                    await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                                    await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                                 } else {
                                                     await s3.send(new PutObjectCommand({
                                                         Bucket: bucketName,
                                                         Key: `appserver,${connectionID}/${outSeq}`,
                                                         ACL: 'private',
-                                                        Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                                        Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
                                                     }))
                                                 }
                                             } catch (reason) {
