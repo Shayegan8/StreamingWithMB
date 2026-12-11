@@ -11,15 +11,17 @@ For backpressure and authentication you should use an api like this [https://git
 I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway
 
 # More Important
-Encryption sucks, in all manner
+Encryption sucks for http mode, but in other modes its really fine it has forward secrecy, replay attack protection with iv of course ivs cant collide, it has everything provider cant access anydata of yours, it just can block connections
 
 # Installation
-Put outside directory in your vps and run these commands
+Generate a random 32byte sha and make it base64
+```
+openssl rand 32 | base64
+```
+Put this in hmacSHA256 key in your configs in both of your server and client config.json files
 ```
 npm install
 ```
-Then put your redis database string in config, use rediss database strings for enabling TLS encryptions
-After that
 ```
 npm run dev
 ```
@@ -44,6 +46,7 @@ Sample config.json that should be in current directory you run the proxy client
     "hostname": "e.g cdn, your api destination",
     "logger": false,
     "delete": true,
+    "hmacSHA256": "generated key explained above"
 }
 ```
 
@@ -70,6 +73,7 @@ config.json sample for vpn server
     "concurrency": 2500, // how much a prefix can make callback (socket)
     "logger": false,
     "delete": false,
+    "hmacSHA256": "..."
 }
 ```
 
@@ -85,6 +89,4 @@ MAYBE i add a mechanism that you can use both s3 and redis, like sending your ch
 
 TODO:
 - better logging
-- Key exchange should be with pub/priv keys making a symmetric key with exchange in each connection and also we should have a timer for doing this same thing for global symmetric key
-- We should rely on iv for our encryption, because if someone just hijack our packet (in s3 and redis) It can ddos us by doing unneccessary cpu usage of decryption in our data listener 
-- Iv shouldn't be random because it can collide, like if we have same ivs with same key they can decrypt chunks
+- Forward secrecy, replay attack protection, key exchanges for http mode

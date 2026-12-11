@@ -639,7 +639,7 @@ if (mode == "http") {
                         const clientHmac = await conn!.brpopBuffer('hmacPkey', 0)
                         if (!crypto.timingSafeEqual(clientHmac?.[1]!, hmac)) {
                             logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
-                            exit(1)
+                            return
                         }
                         logger("khar")
                     } else {
@@ -668,7 +668,7 @@ if (mode == "http") {
                                 }
                                 if (!crypto.timingSafeEqual(clientHmac, hmac)) {
                                     logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
-                                    exit(1)
+                                    return
                                 }
                                 break
                             } catch (e) {
