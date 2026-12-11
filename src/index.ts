@@ -1,4 +1,4 @@
-import net, { connect } from 'net'
+import net from 'net'
 import crypto from 'crypto'
 import { exit } from 'process'
 import { Redis } from 'ioredis'
@@ -344,8 +344,6 @@ function logger(param: string, type?: string) {
         : (type == "error" ? `[\x1b[31mERR\x1b[0m] [\x1b[32m${mode}\x1b[0m] ${date.getHours()}:${date.getMinutes()}:${date.getSeconds()} ${param}` : param))
 }
 
-const symmetricKey = Buffer.from(config.symmetricKey, "hex")
-
 async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
     let lastErr: unknown
     for (let i = 0; i < 6; i++) {
@@ -365,7 +363,12 @@ async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
 }
 
 let serverPublicPKey: crypto.KeyObject
+let symmetricKey = mode == "http" ? Buffer.from(config.symmetricKey, "hex") : undefined
+const key = crypto.generateKeyPairSync('x25519')
+const symmetricKeyQueue = new PQueue({ concurrency: 1 })
 const serverPublicPKeyQueue = new PQueue({ concurrency: 1 })
+let keyResolver: (() => void)
+let keyResolverWait = new Promise<void>((resolve) => { keyResolver = resolve })
 setImmediate(async () => {
     while (true) {
         await serverPublicPKeyQueue.add(async () => {
@@ -373,13 +376,30 @@ setImmediate(async () => {
 
                 logger("Waiting for PKey", "info")
                 if (mode == "redis") {
+                    let conn1: Redis
+                    if (config.tls == "")
+                        conn1 = new Redis(config.connstring, {
+                            maxRetriesPerRequest: null,
+                            keepAlive: 10000
+                        })
+                    else
+                        conn1 = new Redis(config.connstring, {
+                            maxRetriesPerRequest: null,
+                            keepAlive: 10000,
+                            tls: { servername: config.tls }
+                        })
                     serverPublicPKey = crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: ((await redisOp((c) => c!.brpopBuffer('pkey', 0)))?.[1]!).toString('base64url') },
+                        key: { kty: 'OKP', crv: 'X25519', x: ((await conn1.brpopBuffer('pkey', 0))?.[1]!).toString('base64url') },
                         format: 'jwk',
                     })
                     logger("Done", "info")
                     const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                    await redisOp((c) => c!.lpush('hmacPkey', hmac))
+                    await conn1.lpush('hmacPkey', Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
+                    await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                        publicKey: serverPublicPKey, privateKey: key.privateKey
+                    }), Buffer.alloc(0), 'sex', 32)))
+                    keyResolver()
+                    conn1.disconnect()
                 } else {
                     for (let i = 0; i < 60; i++) {
                         try {
@@ -407,18 +427,22 @@ setImmediate(async () => {
                     }
                     const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
                     if (config.minimalClient)
-                        await sclient.putObject(`hmacPKey`, hmac).catch((reason) => {
+                        await sclient.putObject(`hmacPkey`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')])).catch((reason) => {
                             logger(`Problem with pushing batch after informing ${reason}`, "error")
                         })
                     else
                         await s3g.send(new PutObjectCommand({
                             Bucket: bucketName,
-                            Key: `hmacPKey`,
+                            Key: `hmacPkey`,
                             ACL: 'private',
-                            Body: hmac,
+                            Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!)]),
                         })).catch((reason) => {
                             logger(`Problem with pushing batch after informing ${reason}`, "error")
                         })
+                    await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                        publicKey: serverPublicPKey, privateKey: key.privateKey
+                    }), Buffer.alloc(0), 'sex', 32)))
+                    keyResolver()
                 }
             } catch (e) {
                 logger(e as any)
@@ -562,7 +586,6 @@ const server = net.createServer((socket) => {
                         const clientAIvQueue = new PQueue({ concurrency: 1 })
                         let iv = makeIv12Byte(clientIv)
                         let aiv = makeIv12Byte(clientAIv)
-                        let serverAiv = (0n << 96n) - 1n
                         let serverIv = (0n << 96n) - 1n
                         const serverIVQueue = new PQueue({ concurrency: 1 })
                         socket.on('data', (data: Buffer) => {
@@ -659,14 +682,14 @@ const server = net.createServer((socket) => {
                         server_reply[1] = 0x00 // REP
                         server_reply[2] = 0x00 // RSV
                         server_reply[3] = 0x01
-                        // dummy bound address, its tough to receive this
+                        /*
                         server_reply[4] = 0
                         server_reply[5] = 0
                         server_reply[6] = 0
                         server_reply[7] = 0
-                        // dummy port
                         server_reply[8] = 0
                         server_reply[9] = 0
+                        */
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
@@ -681,12 +704,18 @@ const server = net.createServer((socket) => {
                         const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'normal', 32))
                         const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'ack', 32))
 
-                        const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
-                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                        const tag = cipher.getAuthTag()
+                        let cipher: crypto.CipherCCM
+                        await keyResolverWait
+                        const siv = crypto.randomBytes(12)
+                        await symmetricKeyQueue.add(() => {
+                            logger(symmetricKey!.toString('hex'))
+                            cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey!, siv)
+                        })
+                        const encryptedMsg = Buffer.concat([cipher!.update(msg), cipher!.final()])
+                        const tag = cipher!.getAuthTag()
                         if (mode == "http") {
                             logger("Before al bachein")
-                            const shit = Buffer.concat([iv, tag, encryptedMsg])
+                            const shit = Buffer.concat([siv, tag, encryptedMsg])
                             for (let i = 0; i != 20; i++) {
                                 const req = await impit.fetch(`https://${config.hostname}/inform`, {
                                     method: 'POST',
@@ -708,12 +737,12 @@ const server = net.createServer((socket) => {
                             logger("And done")
                         } else if (mode == "redis") {
                             logger(`This raggedy piece of shit inform${config.prefix}`)
-                            await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([iv, tag, encryptedMsg])))
+                            await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([siv, tag, encryptedMsg])))
                             logger("adwdadw")
                         } else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
-                                sclient.putObject(`informs/${key}`, Buffer.concat([iv, tag, encryptedMsg])).catch((reason) => {
+                                sclient.putObject(`informs/${key}`, Buffer.concat([siv, tag, encryptedMsg])).catch((reason) => {
                                     logger(`Problem with pushing inform ${reason}`, "error")
                                 })
                             } else {
@@ -721,7 +750,7 @@ const server = net.createServer((socket) => {
                                     Bucket: bucketName,
                                     Key: `${config.prefix}/informs/${key}`,
                                     ACL: 'private',
-                                    Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                    Body: Buffer.concat([siv, tag, encryptedMsg]),
                                 })).catch((reason) => {
                                     logger(`Problem with pushing batch after informing ${reason}`, "error")
                                 })
