@@ -10,7 +10,10 @@ import { buildQueryString } from '@smithy/querystring-builder'
 import { Impit } from 'impit'
 import { Readable } from 'stream'
 import { HttpResponse } from '@smithy/protocol-http'
+<<<<<<< HEAD
 import { format } from 'path';
+=======
+>>>>>>> 05676c9 (lablabla)
 const mode = config.mode
 
 const impit = new Impit({ browser: 'chrome' })
@@ -394,7 +397,6 @@ setImmediate(async () => {
                     })
                     logger("Done", "info")
                     const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                    console.log(key.publicKey.export({ format: 'jwk' }).x!)
                     await conn1.lpush('hmacPkey', Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
                     symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: serverPublicPKey, privateKey: key.privateKey
@@ -681,14 +683,14 @@ const server = net.createServer((socket) => {
                         server_reply[1] = 0x00 // REP
                         server_reply[2] = 0x00 // RSV
                         server_reply[3] = 0x01
-                        // dummy bound address, its tough to receive this
+                        /*
                         server_reply[4] = 0
                         server_reply[5] = 0
                         server_reply[6] = 0
                         server_reply[7] = 0
-                        // dummy port
                         server_reply[8] = 0
                         server_reply[9] = 0
+                        */
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
