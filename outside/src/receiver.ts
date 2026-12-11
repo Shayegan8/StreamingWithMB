@@ -622,6 +622,10 @@ if (mode == "http") {
     const symmetricKeyQueue = new PQueue({ concurrency: 1 })
     let oldSymmetricKey: Buffer
     const KeyQueue = new PQueue({ concurrency: 1 })
+    let keyResolver: () => void
+    let keyResolverWait = new Promise<void>((resolve) => {
+        keyResolver = resolve
+    })
     // The use of pkey and privkey should be atomic? well that might suck? well sockets list is sync too
     // So it dosent suck, so I consider the usage of privKey and pKey atomic and there shouldnt be any issue 
     setImmediate(async () => {
@@ -671,6 +675,8 @@ if (mode == "http") {
                         symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                             publicKey: clientPublicKey, privateKey: serverPrivateKey
                         }), Buffer.alloc(0), 'sex', 32)))
+                        keyResolver()
+                        conn1.disconnect()
                         logger("khar")
                     } else {
                         if (config.minimalClient)
@@ -712,6 +718,7 @@ if (mode == "http") {
                                 symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                     publicKey: clientPublicKey, privateKey: serverPrivateKey
                                 }), Buffer.alloc(0), 'sex', 32)))
+                                keyResolver()
 
                                 break
                             } catch (e) {
@@ -784,17 +791,20 @@ if (mode == "http") {
                     const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: clientPublicKey, privateKey: serverPrivateKey
                     }), Buffer.alloc(0), 'sex', 32))
-                    if (!compare.equals(symmetricKey))
+                    if (compare.equals(symmetricKey))
                         decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
-                    else {
-                        const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                            publicKey: clientPublicKeyOld, privateKey: serverPrivateKey
-                        }), Buffer.alloc(0), 'sex', 32))
-                        if (!oldSymmetricKey.compare(compare2))
-                            decipher = crypto.createDecipheriv("aes-256-gcm", oldSymmetricKey, extractIv)
-                        else
+                    else
+                        try {
+                            const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                                publicKey: clientPublicKeyOld, privateKey: serverPrivateKey
+                            }), Buffer.alloc(0), 'sex', 32))
+                            if (oldSymmetricKey.equals(compare2))
+                                decipher = crypto.createDecipheriv("aes-256-gcm", oldSymmetricKey, extractIv)
+                            else
+                                bbad = true
+                        } catch (e) {
                             bbad = true
-                    }
+                        }
                 })
                 if (bbad) {
                     logger("WE ARE UNDER ATTACK", "error")
@@ -823,7 +833,8 @@ if (mode == "http") {
                 logger("HEY im logging")
                 logger(things[5]!)
                 logger(things[4]!)
-                await KeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
+                await keyResolverWait
+                await symmetricKeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
                     if (ourPublicKey.equals(serverPublicKey))
                         dh.dh = crypto.diffieHellman({
                             publicKey: crypto.createPublicKey({
