@@ -23,7 +23,7 @@ function logger(param: string, type?: string) {
         : (type == "error" ? `[\x1b[31mERR\x1b[0m] [\x1b[32m${mode}\x1b[0m] ${date.getHours()}:${date.getMinutes()}:${date.getSeconds()} ${param}` : param))
 }
 
-const workingDNSes = new Map<string, { ip: string, requiredTime: number }>() // Map<address, ip>
+const workingDNSes = new Map<string, string>() // Map<address, ip>
 let fastestDNSes = new Map<string, string>() //Map<address, fastest ip>
 
 async function getFastestIP(address: string, port: number): Promise<string | undefined> {
@@ -35,8 +35,7 @@ async function getFastestIP(address: string, port: number): Promise<string | und
             return undefined
 
         await new Promise<boolean>(async (resolve) => {
-            await Promise.all(ipv4s.map(async (ipv4) => {
-                const startTime = Date.now()
+            await Promise.any(ipv4s.map(async (ipv4) => {
                 const connection = net.createConnection(port!, ipv4)
                 const timeo = setTimeout(() => {
                     connection.destroy()
@@ -44,7 +43,7 @@ async function getFastestIP(address: string, port: number): Promise<string | und
                 }, 3000)
                 connection.on('connect', () => {
                     clearTimeout(timeo)
-                    workingDNSes.set(address, { ip: ipv4, requiredTime: Date.now() - startTime })
+                    workingDNSes.set(address, ipv4)
                     resolve(true)
                 })
                 connection.on('error', () => {
@@ -54,7 +53,8 @@ async function getFastestIP(address: string, port: number): Promise<string | und
                 })
             }))
         })
-        fastestDNSes.set(address, workingDNSes.get(address)?.ip!)
+        if (workingDNSes.get(address))
+            fastestDNSes.set(address, workingDNSes.get(address)!)
         return fastestDNSes.get(address)
     } catch (err) {
         return undefined
@@ -116,7 +116,7 @@ function makeIv12Byte(n: bigint): Buffer {
     const alloced = Buffer.alloc(12)
     for (let i = 0; i < 12; i++) {
         alloced[i] = Number(v & 0xffn)
-        v <<= 8n
+        v >>= 8n
     }
     return alloced
 }
@@ -666,7 +666,7 @@ if (mode == "http") {
                         }
                         if (!crypto.timingSafeEqual(clientData.subarray(0, 32), hmac)) {
                             logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
-                            exit(1)
+                            return
                         }
                         clientPublicKey = crypto.createPublicKey({
                             key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(clientData).subarray(32).toString('base64url') },
@@ -674,7 +674,7 @@ if (mode == "http") {
                         })
                         symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                             publicKey: clientPublicKey, privateKey: serverPrivateKey
-                        }), Buffer.alloc(0), 'sex', 32)))
+                        }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
                         keyResolver()
                         conn1.disconnect()
                         logger("khar")
@@ -717,7 +717,7 @@ if (mode == "http") {
                                 })
                                 symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                     publicKey: clientPublicKey, privateKey: serverPrivateKey
-                                }), Buffer.alloc(0), 'sex', 32)))
+                                }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
                                 keyResolver()
 
                                 break
@@ -790,14 +790,14 @@ if (mode == "http") {
                     console.log(serverPrivateKey)
                     const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: clientPublicKey, privateKey: serverPrivateKey
-                    }), Buffer.alloc(0), 'sex', 32))
+                    }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32))
                     if (compare.equals(symmetricKey))
                         decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
                     else
                         try {
                             const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                 publicKey: clientPublicKeyOld, privateKey: serverPrivateKey
-                            }), Buffer.alloc(0), 'sex', 32))
+                            }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32))
                             if (oldSymmetricKey.equals(compare2))
                                 decipher = crypto.createDecipheriv("aes-256-gcm", oldSymmetricKey, extractIv)
                             else
@@ -855,8 +855,8 @@ if (mode == "http") {
                 if (!dh.dh)
                     return // Well we got an inform that was saying wrong publicKey so we just drop everything
 
-                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, Buffer.alloc(0), 'normal', 32))
-                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, Buffer.alloc(0), 'ack', 32))
+                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, Buffer.from(config.hmacSHA256, 'base64'), 'normal', 32))
+                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, Buffer.from(config.hmacSHA256, 'base64'), 'ack', 32))
 
                 logger("THE LENGTH " + usingSymmetricKey1.length)
 
@@ -949,13 +949,13 @@ if (mode == "http") {
                         while (!(aborti.signal.aborted)) {
                             try {
                                 logger("Err?")
-                                let bod: Uint8Array<ArrayBufferLike>
+                                let bod: Buffer
                                 if (config.minimalClient) {
                                     const data = await sclient.getObject(`proxyband,${connectionID}/${inSeq}`)
-                                    bod = new Uint8Array(await data.arrayBuffer())
+                                    bod = Buffer.from(await data.arrayBuffer())
                                 } else {
                                     const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `proxyband,${connectionID}/${inSeq}` }))
-                                    bod = await data.Body!.transformToByteArray()
+                                    bod = Buffer.from(await data.Body!.transformToByteArray())
                                 }
                                 bandwidth.dumber = parseInt(bod.toString())
                                 logger("No Err?")
@@ -1095,6 +1095,7 @@ if (mode == "http") {
                             sockets.delete(connectionID)
                             break
                         }
+                        logger('Hexi serverIv: ' + makeIv12Byte(serverIv).toString('hex'))
                         const appServer = net.createConnection(dstport, fastestWorkingIP)
                         appServer.on('end', () => {
                             logger("Server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaborti")
