@@ -397,7 +397,7 @@ setImmediate(async () => {
                     await conn1.lpush('hmacPkey', Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
                     await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.alloc(0), 'sex', 32)))
+                    }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
                     keyResolver()
                     conn1.disconnect()
                 } else {
@@ -441,7 +441,7 @@ setImmediate(async () => {
                         })
                     await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.alloc(0), 'sex', 32)))
+                    }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
                     keyResolver()
                 }
             } catch (e) {
@@ -461,7 +461,7 @@ function makeIv12Byte(n: bigint): Buffer {
     const alloced = Buffer.alloc(12)
     for (let i = 0; i < 12; i++) {
         alloced[i] = Number(v & 0xffn)
-        v <<= 8n
+        v >>= 8n
     }
     return alloced
 }
@@ -701,8 +701,8 @@ const server = net.createServer((socket) => {
                                 publicKey: serverPublicPKey, privateKey: privateKey
                             })
                         })
-                        const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'normal', 32))
-                        const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'ack', 32))
+                        const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'normal', 32))
+                        const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'ack', 32))
 
                         let cipher: crypto.CipherCCM
                         await keyResolverWait
