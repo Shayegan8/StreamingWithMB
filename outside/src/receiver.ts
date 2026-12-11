@@ -664,6 +664,7 @@ if (mode == "http") {
                             logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
                             exit(1)
                         }
+                        logger(Buffer.from(clientData).subarray(32).toString('base64url'))
                         clientPublicKey = crypto.createPublicKey({
                             key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(clientData).subarray(32).toString('base64url') },
                             format: 'jwk',
@@ -779,20 +780,12 @@ if (mode == "http") {
                 let decipher: crypto.DecipherGCM
                 let bbad = false
                 await symmetricKeyQueue.add(() => {
-<<<<<<< HEAD
                     console.log(clientPublicKey)
                     console.log(serverPrivateKey)
                     const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: clientPublicKey, privateKey: serverPrivateKey
                     }), Buffer.alloc(0), 'sex', 32))
                     if (!compare.equals(symmetricKey))
-=======
-                    const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                        publicKey: clientPublicKey, privateKey: serverPrivateKey
-                    }), Buffer.alloc(0), 'sex', 32))
-                    if (compare.equals(symmetricKey)) {
-                        logger("Hooooooooo")
->>>>>>> 05676c9 (lablabla)
                         decipher = crypto.createDecipheriv("aes-256-gcm", symmetricKey, extractIv)
                     else {
                         const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({

@@ -10,10 +10,6 @@ import { buildQueryString } from '@smithy/querystring-builder'
 import { Impit } from 'impit'
 import { Readable } from 'stream'
 import { HttpResponse } from '@smithy/protocol-http'
-<<<<<<< HEAD
-import { format } from 'path';
-=======
->>>>>>> 05676c9 (lablabla)
 const mode = config.mode
 
 const impit = new Impit({ browser: 'chrome' })
