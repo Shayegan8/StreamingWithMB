@@ -29,6 +29,7 @@ so with our private key and client public key in server and server public key an
 we can have a symmetric key that can be used for our informs
 informs get encrypted with this symmetric keys and also we perform a similiar thing here for making a symmetric key for rest of our encryption, we got a symmetricKey1 for normal encryption and symmetricKeyACK (name is abritrary) for knowing how much bandwidth we should give, this is a basic forward secrecy
 for replay attacks of course we use increment/decrement approach for iv, we assume serverIv is (0 << 96) - 1 and client ivs are zero, client ivs collide but both use different symmetric key
+hmacSHA256 NEVER gets written in channel, its just for verification of public key we receive from client in our interval, if it becomes wrong we drop it, this is for PSK authentication
 
 # Installation
 Generate a random 32byte sha and make it base64
