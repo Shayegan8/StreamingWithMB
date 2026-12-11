@@ -4,7 +4,6 @@ This is a really simple VPN that uses Redis or AWS S3 Object storage as message 
 # Features
 - It uses chrome fingerprints for s3 and http modes
 - Redis connection reconnect every n second
-- Each connection exchanges key in redis and s3 mode from first
 
 # Important
 For backpressure and authentication you should use an api like this [https://github.com/Shayegan8/secap](https://github.com/Shayegan8/secap)
