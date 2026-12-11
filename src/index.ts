@@ -344,7 +344,7 @@ function logger(param: string, type?: string) {
         : (type == "error" ? `[\x1b[31mERR\x1b[0m] [\x1b[32m${mode}\x1b[0m] ${date.getHours()}:${date.getMinutes()}:${date.getSeconds()} ${param}` : param))
 }
 
-let symmetricKey = Buffer.from(config.symmetricKey, "hex")
+const symmetricKey = Buffer.from(config.symmetricKey, "hex")
 
 async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
     let lastErr: unknown
@@ -365,8 +365,6 @@ async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
 }
 
 let serverPublicPKey: crypto.KeyObject
-const key = crypto.generateKeyPairSync('x25519')
-const symmetricKeyQueue = new PQueue({ concurrency: 1 })
 const serverPublicPKeyQueue = new PQueue({ concurrency: 1 })
 setImmediate(async () => {
     while (true) {
@@ -375,28 +373,13 @@ setImmediate(async () => {
 
                 logger("Waiting for PKey", "info")
                 if (mode == "redis") {
-                    let conn1: Redis
-                    if (config.tls == "")
-                        conn1 = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000
-                        })
-                    else
-                        conn1 = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000,
-                            tls: { servername: config.tls }
-                        })
                     serverPublicPKey = crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: ((await conn1.brpopBuffer('pkey', 0))?.[1]!).toString('base64url') },
+                        key: { kty: 'OKP', crv: 'X25519', x: ((await redisOp((c) => c!.brpopBuffer('pkey', 0)))?.[1]!).toString('base64url') },
                         format: 'jwk',
                     })
                     logger("Done", "info")
                     const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                    await conn1.lpush('hmacPkey', Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
-                    symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                        publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.alloc(0), 'sex', 32)))
+                    await redisOp((c) => c!.lpush('hmacPkey', hmac))
                 } else {
                     for (let i = 0; i < 60; i++) {
                         try {
@@ -424,21 +407,18 @@ setImmediate(async () => {
                     }
                     const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
                     if (config.minimalClient)
-                        await sclient.putObject(`hmacPkey`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')])).catch((reason) => {
+                        await sclient.putObject(`hmacPKey`, hmac).catch((reason) => {
                             logger(`Problem with pushing batch after informing ${reason}`, "error")
                         })
                     else
                         await s3g.send(new PutObjectCommand({
                             Bucket: bucketName,
-                            Key: `hmacPkey`,
+                            Key: `hmacPKey`,
                             ACL: 'private',
-                            Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!)]),
+                            Body: hmac,
                         })).catch((reason) => {
                             logger(`Problem with pushing batch after informing ${reason}`, "error")
                         })
-                    symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                        publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.alloc(0), 'sex', 32)))
                 }
             } catch (e) {
                 logger(e as any)
@@ -679,14 +659,14 @@ const server = net.createServer((socket) => {
                         server_reply[1] = 0x00 // REP
                         server_reply[2] = 0x00 // RSV
                         server_reply[3] = 0x01
-                        /*
+                        // dummy bound address, its tough to receive this
                         server_reply[4] = 0
                         server_reply[5] = 0
                         server_reply[6] = 0
                         server_reply[7] = 0
+                        // dummy port
                         server_reply[8] = 0
                         server_reply[9] = 0
-                        */
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
@@ -701,12 +681,9 @@ const server = net.createServer((socket) => {
                         const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'normal', 32))
                         const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.alloc(0), 'ack', 32))
 
-                        let cipher: crypto.CipherCCM
-                        await symmetricKeyQueue.add(() => {
-                            cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, crypto.randomBytes(12))
-                        })
-                        const encryptedMsg = Buffer.concat([cipher!.update(msg), cipher!.final()])
-                        const tag = cipher!.getAuthTag()
+                        const cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey, iv)
+                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                        const tag = cipher.getAuthTag()
                         if (mode == "http") {
                             logger("Before al bachein")
                             const shit = Buffer.concat([iv, tag, encryptedMsg])
