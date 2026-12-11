@@ -34,25 +34,26 @@ async function getFastestIP(address: string, port: number): Promise<string | und
         if (ipv4s.length == 0)
             return undefined
 
-        await new Promise<boolean>(async (resolve) => {
-            await Promise.any(ipv4s.map(async (ipv4) => {
-                const connection = net.createConnection(port!, ipv4)
-                const timeo = setTimeout(() => {
-                    connection.destroy()
-                    resolve(false)
-                }, 3000)
-                connection.on('connect', () => {
-                    clearTimeout(timeo)
-                    workingDNSes.set(address, ipv4)
-                    resolve(true)
-                })
-                connection.on('error', () => {
+        await new Promise<void>(async (resolve, reject) => {
+            await Promise.all(ipv4s.map((ipv4) => new Promise<void>((done) => {
+                const connection = net.createConnection(port, ipv4)
+                const timeo = setTimeout(() => { connection.destroy(); done() }, 3000)
+                connection.once('connect', () => {
                     clearTimeout(timeo)
                     connection.destroy()
-                    resolve(false)
+                    if (!workingDNSes.has(address)) workingDNSes.set(address, ipv4)
+                    resolve()
+                    done()
                 })
-            }))
+                connection.once('error', () => {
+                    clearTimeout(timeo)
+                    connection.destroy()
+                    done()
+                })
+            })))
+            reject()
         })
+
         if (workingDNSes.get(address))
             fastestDNSes.set(address, workingDNSes.get(address)!)
         return fastestDNSes.get(address)
@@ -1046,16 +1047,7 @@ if (mode == "http") {
                         else
                             fastestWorkingIP = dstaddr
                         if (!fastestWorkingIP) {
-                            let msg: Buffer<ArrayBuffer> | null
-                            if (mode != "s3")
-                                msg = Buffer.from('end', 'binary')
-                            else {
-                                const preMsg = Buffer.alloc(13)
-                                const jerk = crypto.randomBytes(10)
-                                jerk.copy(preMsg, 0, 0, 10)
-                                preMsg.write('end', 10)
-                                msg = preMsg
-                            }
+                            let msg = Buffer.from('end', 'binary')
                             let ivCopy: Buffer
                             await serverIvQueue.add(() => {
                                 iv = makeIv12Byte(serverIv--)

@@ -435,7 +435,7 @@ setImmediate(async () => {
                             Bucket: bucketName,
                             Key: `hmacPkey`,
                             ACL: 'private',
-                            Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!)]),
+                            Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')]),
                         })).catch((reason) => {
                             logger(`Problem with pushing batch after informing ${reason}`, "error")
                         })
@@ -742,7 +742,7 @@ const server = net.createServer((socket) => {
                         } else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
-                                sclient.putObject(`informs/${key}`, Buffer.concat([siv, tag, encryptedMsg])).catch((reason) => {
+                                sclient.putObject(`${config.prefix}/informs/${key}`, Buffer.concat([siv, tag, encryptedMsg])).catch((reason) => {
                                     logger(`Problem with pushing inform ${reason}`, "error")
                                 })
                             } else {
@@ -997,12 +997,9 @@ const server = net.createServer((socket) => {
                                     decipher.setAuthTag(tag)
                                     let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                                     let version: string | null
-                                    if (mode != "http") {
-                                        version = decryptedChunk.subarray(0, 10).toString('hex')
-                                        outSeq = version
-                                        const realMsg = decryptedChunk.subarray(10)
-                                        decryptedChunk = realMsg
-                                    }
+                                    version = decryptedChunk.subarray(0, 10).toString('hex')
+                                    outSeq = version
+                                    const realMsg = decryptedChunk.subarray(10)
                                     if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
                                         logger(`server chunk for ${connectionID} is null`, "info")
                                         if (pinger)
@@ -1029,6 +1026,7 @@ const server = net.createServer((socket) => {
                                         socket.end()
                                         break
                                     }
+                                    decryptedChunk = realMsg
                                     socket?.write(decryptedChunk)
                                 } catch (error) {
                                     logger("Error here because of shit of !response " + error)
@@ -1140,7 +1138,7 @@ process.on('SIGINT', async () => {
 })
 
 logger("Listening on 1080", "info")
-server.listen(1080)
+server.listen(1080, '127.0.0.1')
 
 server.on('error', (error) => {
     logger(`Problem with connection with application server ${error.message}`, "error")
