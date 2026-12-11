@@ -694,7 +694,7 @@ if (mode == "http") {
                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                             })
                         let clientHmacAndPub: Buffer
-                        for (let i = 0; i < 60; i++) {
+                        while (true) {
                             try {
                                 if (config.minimalClient) {
                                     const data = await sclient.getObject(`hmacPkey`)
@@ -705,12 +705,11 @@ if (mode == "http") {
                                 }
                                 if (!clientHmacAndPub || clientHmacAndPub.length !== 64) {
                                     logger("Bad hmacPkey length: " + clientHmacAndPub?.length, "error")
-                                    return
+                                    break
                                 }
-
                                 if (!crypto.timingSafeEqual(clientHmacAndPub.subarray(0, 32), hmac)) {
                                     logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
-                                    exit(1)
+                                    break
                                 }
                                 clientPublicKey = crypto.createPublicKey({
                                     key: { kty: 'OKP', crv: 'X25519', x: clientHmacAndPub.subarray(32).toString('base64url') },
@@ -720,7 +719,6 @@ if (mode == "http") {
                                     publicKey: clientPublicKey, privateKey: serverPrivateKey
                                 }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
                                 keyResolver()
-
                                 break
                             } catch (e) {
                                 await new Promise((resolve) => setTimeout(resolve, 500))
@@ -733,7 +731,7 @@ if (mode == "http") {
                     logger(e as any)
                 }
             })
-            await new Promise((resolve) => setTimeout(resolve, 300000))
+            await new Promise((resolve) => setTimeout(resolve, 1000))
         }
     })
 
@@ -797,7 +795,7 @@ if (mode == "http") {
                     else
                         try {
                             const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                                publicKey: clientPublicKeyOld, privateKey: serverPrivateKey
+                                publicKey: clientPublicKeyOld, privateKey: serverPrivateKeyOld
                             }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32))
                             if (oldSymmetricKey.equals(compare2))
                                 decipher = crypto.createDecipheriv("aes-256-gcm", oldSymmetricKey, extractIv)

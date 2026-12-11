@@ -367,87 +367,86 @@ let symmetricKey = mode == "http" ? Buffer.from(config.symmetricKey, "hex") : un
 const key = crypto.generateKeyPairSync('x25519')
 const symmetricKeyQueue = new PQueue({ concurrency: 1 })
 const serverPublicPKeyQueue = new PQueue({ concurrency: 1 })
-let keyResolver: (() => void)
+let keyResolver: () => void
 let keyResolverWait = new Promise<void>((resolve) => { keyResolver = resolve })
 setImmediate(async () => {
     while (true) {
-        await serverPublicPKeyQueue.add(async () => {
-            try {
-
-                logger("Waiting for PKey", "info")
-                if (mode == "redis") {
-                    let conn1: Redis
-                    if (config.tls == "")
-                        conn1 = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000
-                        })
-                    else
-                        conn1 = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000,
-                            tls: { servername: config.tls }
-                        })
-                    serverPublicPKey = crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: ((await conn1.brpopBuffer('pkey', 0))?.[1]!).toString('base64url') },
-                        format: 'jwk',
+        try {
+            logger("Waiting for PKey", "info")
+            if (mode == "redis") {
+                let conn1: Redis
+                if (config.tls == "")
+                    conn1 = new Redis(config.connstring, {
+                        maxRetriesPerRequest: null,
+                        keepAlive: 10000
                     })
-                    logger("Done", "info")
-                    const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                    await conn1.lpush('hmacPkey', Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
-                    await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                        publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
-                    keyResolver()
-                    conn1.disconnect()
-                } else {
-                    for (let i = 0; i < 60; i++) {
-                        try {
-                            if (config.minimalClient) {
-                                const data = await sclient.getObject(`pkey`)
-                                serverPublicPKey = crypto.createPublicKey({
-                                    key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(new Uint8Array(await data.arrayBuffer())).toString('base64url') },
-                                    format: 'jwk',
-                                })
+                else
+                    conn1 = new Redis(config.connstring, {
+                        maxRetriesPerRequest: null,
+                        keepAlive: 10000,
+                        tls: { servername: config.tls }
+                    })
+                await conn1.del('pkey', 'hmacPkey')
+                const pkey = (await conn1.brpopBuffer('pkey', 0))?.[1]!
+                await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
+                    key: { kty: 'OKP', crv: 'X25519', x: pkey.toString('base64url') },
+                    format: 'jwk',
+                }))
 
-                            } else {
-                                const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey` }))
-                                serverPublicPKey = crypto.createPublicKey({
-                                    key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.Body!.transformToByteArray()).toString('base64url') },
-                                    format: 'jwk',
-                                })
+                logger("Done", "info")
+                const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
+                await conn1.lpush('hmacPkey', Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
+                await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                    publicKey: serverPublicPKey, privateKey: key.privateKey
+                }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
+                keyResolver()
+                conn1.disconnect()
+            } else {
+                for (let i = 0; i < 60; i++) {
+                    try {
+                        if (config.minimalClient) {
+                            const data = await sclient.getObject(`pkey`)
+                            await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
+                                key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.arrayBuffer()).toString('base64url') },
+                                format: 'jwk',
+                            }))
 
-                            }
-                            logger("Done", "info")
-                            break
-                        } catch (e) {
-                            await new Promise((resolve) => setTimeout(resolve, 500))
-                            continue
+                        } else {
+                            const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey` }))
+                            await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
+                                key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.Body!.transformToByteArray()).toString('base64url') },
+                                format: 'jwk',
+                            }))
                         }
+                        logger("Done", "info")
+                        break
+                    } catch (e) {
+                        await new Promise((resolve) => setTimeout(resolve, 500))
+                        continue
                     }
-                    const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                    if (config.minimalClient)
-                        await sclient.putObject(`hmacPkey`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')])).catch((reason) => {
-                            logger(`Problem with pushing batch after informing ${reason}`, "error")
-                        })
-                    else
-                        await s3g.send(new PutObjectCommand({
-                            Bucket: bucketName,
-                            Key: `hmacPkey`,
-                            ACL: 'private',
-                            Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')]),
-                        })).catch((reason) => {
-                            logger(`Problem with pushing batch after informing ${reason}`, "error")
-                        })
-                    await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                        publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
-                    keyResolver()
                 }
-            } catch (e) {
-                logger(e as any)
+                const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
+                if (config.minimalClient)
+                    await sclient.putObject(`hmacPkey`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')])).catch((reason) => {
+                        logger(`Problem with pushing batch after informing ${reason}`, "error")
+                    })
+                else
+                    await s3g.send(new PutObjectCommand({
+                        Bucket: bucketName,
+                        Key: `hmacPkey`,
+                        ACL: 'private',
+                        Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')]),
+                    })).catch((reason) => {
+                        logger(`Problem with pushing batch after informing ${reason}`, "error")
+                    })
+                await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                    publicKey: serverPublicPKey, privateKey: key.privateKey
+                }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
+                keyResolver()
             }
-        })
+        } catch (e) {
+            logger(e as any)
+        }
         await new Promise((resolve) => setTimeout(resolve, 300000))
     }
 })
@@ -466,7 +465,7 @@ function makeIv12Byte(n: bigint): Buffer {
     return alloced
 }
 
-const popperBuffer = async (key: string, connectionID: string, abrt: AbortController, usingSymmetricKey: Buffer<ArrayBuffer>) => {
+const popperBuffer = async (key: string, connectionID: string, abrt: AbortController, usingSymmetricKey: Buffer) => {
     let delay = 20
     for (let i = 0; i < 200; i++) {
         try {
@@ -588,6 +587,8 @@ const server = net.createServer((socket) => {
                         let aiv = makeIv12Byte(clientAIv)
                         let serverIv = (0n << 96n) - 1n
                         const serverIVQueue = new PQueue({ concurrency: 1 })
+                        let keysReady!: () => void
+                        const keysReadyP = new Promise<void>(r => keysReady = r)
                         socket.on('data', (data: Buffer) => {
                             if (timejerk)
                                 clearTimeout(timejerk)
@@ -595,6 +596,7 @@ const server = net.createServer((socket) => {
                                 buff.push(data)
                             })
                             timejerk = setTimeout(async () => {
+                                await keysReadyP
                                 pqueue.add(async () => {
                                     let msg: Buffer<ArrayBuffer> | null
                                     let newVersion: Buffer
@@ -694,24 +696,28 @@ const server = net.createServer((socket) => {
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
                         logger("Informing for " + connectionID, "info")
                         const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519')
-                        const msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${publicKey.export({ format: 'jwk' }).x!},${serverPublicPKey.export({ format: 'jwk' }).x!}`)
+                        let msg: Buffer
                         const dh: { dh: Buffer } = { dh: Buffer.from("") }
+                        let usingSymmetricKey1: Buffer
+                        let usingSymmetricKeyACK: Buffer
+                        await keyResolverWait
                         await serverPublicPKeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
+                            msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${publicKey.export({ format: 'jwk' }).x!},${serverPublicPKey.export({ format: 'jwk' }).x!}`)
                             dh.dh = crypto.diffieHellman({
                                 publicKey: serverPublicPKey, privateKey: privateKey
                             })
-                        })
-                        const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'normal', 32))
-                        const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'ack', 32))
 
+                            usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'normal', 32))
+                            usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'ack', 32))
+                            keysReady()
+                        })
                         let cipher: crypto.CipherCCM
-                        await keyResolverWait
                         const siv = crypto.randomBytes(12)
                         await symmetricKeyQueue.add(() => {
                             logger(symmetricKey!.toString('hex'))
                             cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey!, siv)
                         })
-                        const encryptedMsg = Buffer.concat([cipher!.update(msg), cipher!.final()])
+                        const encryptedMsg = Buffer.concat([cipher!.update(msg!), cipher!.final()])
                         const tag = cipher!.getAuthTag()
                         if (mode == "http") {
                             logger("Before al bachein")
@@ -820,6 +826,7 @@ const server = net.createServer((socket) => {
                         })
 
                         socket.on('end', async () => {
+                            await keysReadyP
                             ctl.abort()
                             await pqueue.add(async () => {
                                 logger(`Sending half close signal to proxy,${connectionID}`, "info")
