@@ -22,7 +22,7 @@ well everything should be encrypted somehow without exposing it
 inform needs a symmetricKey it can have random iv, because we have a simple check that checks wether they this connectionID exists or not, so replay attack cant happen there
 symmetricKey of inform gets generated like this
 in start we will exchange both things, we keep doing this every five minute, its an interval
-server sends its public key and client sends hmac of server public key and its own private key alongside the client's public key
+server sends its public key and client sends hmac of server public key alongside its own private key alongside the client's public key
 server first validates if the hmac is fine or not (timingSafeEqual)
 then we also save the client public key too
 so with our private key and client public key in server and server public key and client public key in client
