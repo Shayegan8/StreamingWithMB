@@ -432,72 +432,76 @@ setImmediate(async () => {
             } else {
                 while (true) {
                     try {
-                        if (config.minimalClient) {
-                            const data = await sclient.getObject(`pkey/${config.prefix}`)
-                            await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.arrayBuffer()).toString('base64url') },
-                                format: 'jwk',
-                            }))
-                            sclient.deleteObject(`pkey/${config.prefix}`)
-
-                        } else {
-                            const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefix}` }))
-                            await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.Body!.transformToByteArray()).toString('base64url') },
-                                format: 'jwk',
-                            }))
-                            await s3g.send(new DeleteObjectCommand({
-                                Bucket: bucketName,
-                                Key: `pkey/${config.prefix}`
-                            }))
+                        let serverPublicKey: crypto.KeyObject | null = null
+                        while (!serverPublicKey) {
+                            try {
+                                let buf: Buffer
+                                if (config.minimalClient) {
+                                    const data = await sclient.getObject(`pkey/${config.prefix}`)
+                                    buf = Buffer.from(await data.arrayBuffer())
+                                } else {
+                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefix}` }))
+                                    buf = Buffer.from(await data.Body!.transformToByteArray())
+                                }
+                                serverPublicKey = crypto.createPublicKey({
+                                    key: { kty: 'OKP', crv: 'X25519', x: buf.toString('base64url') },
+                                    format: 'jwk',
+                                })
+                            } catch {
+                                await new Promise(r => setTimeout(r, 1000))
+                            }
                         }
-                        logger("Done", "info")
+                        await serverPublicPKeyQueue.add(() => serverPublicPKey = serverPublicKey!)
+
+                        const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64'))
+                            .update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url'))
+                            .digest()
+                        const clientPub = Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')
+                        if (config.minimalClient)
+                            await sclient.putObject(`hmacPkey/${config.prefix}`, Buffer.concat([hmac, clientPub]))
+                        else
+                            await s3g.send(new PutObjectCommand({
+                                Bucket: bucketName, Key: `hmacPkey/${config.prefix}`,
+                                ACL: 'private', Body: Buffer.concat([hmac, clientPub]),
+                            }))
+
+                        let answer: 'ok' | 'retry' | 'timeout' = 'timeout'
+                        const pollStart = Date.now()
+                        while (Date.now() - pollStart < 60000) {
+                            try {
+                                let buf: Buffer
+                                if (config.minimalClient) {
+                                    const data = await sclient.getObject(`answer/${config.prefix}`)
+                                    buf = Buffer.from(await data.arrayBuffer())
+                                } else {
+                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `answer/${config.prefix}` }))
+                                    buf = Buffer.from(await data.Body!.transformToByteArray())
+                                }
+                                if (buf.equals(Buffer.from([0x00]))) { answer = 'ok'; break }
+                                if (buf.equals(Buffer.from([0x01]))) { answer = 'retry'; break }
+                            } catch { }
+                            await new Promise(r => setTimeout(r, 500))
+                        }
+
+                        if (answer === 'retry') {
+                            logger("Server signaled retry, redoing exchange", "info")
+                            continue
+                        }
+                        if (answer === 'timeout') {
+                            logger("Answer poll timed out, redoing exchange", "info")
+                            continue
+                        }
+
+                        await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256',
+                            crypto.diffieHellman({ publicKey: serverPublicPKey, privateKey: key.privateKey }),
+                            Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
+                        signalKeyReady()
                         break
                     } catch (e) {
-                        await new Promise((resolve) => setTimeout(resolve, 1000))
-                        continue
-                    }
-                }
-                const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                if (config.minimalClient)
-                    await sclient.putObject(`hmacPkey/${config.prefix}`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')])).catch((reason) => {
-                        logger(`Problem with pushing batch after informing ${reason}`, "error")
-                    })
-                else
-                    await s3g.send(new PutObjectCommand({
-                        Bucket: bucketName,
-                        Key: `hmacPkey/${config.prefix}`,
-                        ACL: 'private',
-                        Body: Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')]),
-                    })).catch((reason) => {
-                        logger(`Problem with pushing batch after informing ${reason}`, "error")
-                    })
-
-
-                for (let attempt = 0; attempt < 3; attempt++) {
-                    let answerOk = false
-                    while (true) {
-                        try {
-                            const data = config.minimalClient
-                                ? await sclient.getObject(`answer/${config.prefix}`)
-                                : await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `answer/${config.prefix}` }))
-                            const buf = config.minimalClient
-                                ? Buffer.from(await (data as Response).arrayBuffer())
-                                : Buffer.from(await (data as GetObjectCommandOutput).Body!.transformToByteArray())
-                            if (buf.equals(Buffer.from([0x01]))) {
-                                logger("Server rejected hmac, retrying exchange", "info")
-                                break
-                            }
-                            if (buf.equals(Buffer.from([0x00]))) { answerOk = true; break }
-                        } catch { }
+                        logger(e as any)
                         await new Promise(r => setTimeout(r, 1000))
                     }
-                    if (answerOk) break
                 }
-                await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                    publicKey: serverPublicPKey, privateKey: key.privateKey
-                }), Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
-                signalKeyReady()
             }
         } catch (e) {
             logger(e as any)
