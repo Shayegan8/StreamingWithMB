@@ -92,6 +92,10 @@ const s3g = new S3Client({
     forcePathStyle: config.pathstyle
 })
 
+function uuidToBuffer(uuid: string) {
+    return Buffer.from(uuid.replace(/-/g, ''), 'hex');
+}
+
 if (config.delete && mode == "s3") {
     const pq = new PQueue({ concurrency: 1 })
     setInterval(async () => {
@@ -429,7 +433,7 @@ setImmediate(async () => {
                             }))
 
                         } else {
-                            const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey` }))
+                            const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefix}` }))
                             await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
                                 key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(await data.Body!.transformToByteArray()).toString('base64url') },
                                 format: 'jwk',
@@ -722,7 +726,7 @@ const server = net.createServer((socket) => {
                         await keyReady()
                         logger(`I waited about ${Date.now() - aasss}`)
                         await serverPublicPKeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
-                            msg = Buffer.from(`${DSTADDR},${DSTPORT},${connectionID},${ATYP},${publicKey.export({ format: 'jwk' }).x!},${serverPublicPKey.export({ format: 'jwk' }).x!}`)
+                            msg = Buffer.from(`${DSTADDR},${DSTPORT},${ATYP},${publicKey.export({ format: 'jwk' }).x!},${serverPublicPKey.export({ format: 'jwk' }).x!}`)
                             dh.dh = crypto.diffieHellman({
                                 publicKey: serverPublicPKey, privateKey: privateKey
                             })
@@ -740,7 +744,7 @@ const server = net.createServer((socket) => {
                         const tag = cipher!.getAuthTag()
                         if (mode == "http") {
                             logger("Before al bachein")
-                            const shit = Buffer.concat([siv, tag, encryptedMsg])
+                            const shit = Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])
                             for (let i = 0; i != 20; i++) {
                                 const req = await impit.fetch(`https://${config.hostname}/inform`, {
                                     method: 'POST',
@@ -762,12 +766,12 @@ const server = net.createServer((socket) => {
                             logger("And done")
                         } else if (mode == "redis") {
                             logger(`This raggedy piece of shit inform${config.prefix}`)
-                            await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([siv, tag, encryptedMsg])))
+                            await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])))
                             logger("adwdadw")
                         } else {
                             const key = crypto.randomBytes(10).toString('hex')
                             if (config.minimalClient) {
-                                sclient.putObject(`${config.prefix}/informs/${key}`, Buffer.concat([siv, tag, encryptedMsg])).catch((reason) => {
+                                sclient.putObject(`${config.prefix}/informs/${key}`, Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])).catch((reason) => {
                                     logger(`Problem with pushing inform ${reason}`, "error")
                                 })
                             } else {
@@ -775,7 +779,7 @@ const server = net.createServer((socket) => {
                                     Bucket: bucketName,
                                     Key: `${config.prefix}/informs/${key}`,
                                     ACL: 'private',
-                                    Body: Buffer.concat([siv, tag, encryptedMsg]),
+                                    Body: Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg]),
                                 })).catch((reason) => {
                                     logger(`Problem with pushing batch after informing ${reason}`, "error")
                                 })
