@@ -758,97 +758,133 @@ if (mode == "http") {
                         }
                         logger("khar")
                     } else if (mode == "s3") {
-                        if (config.minimalClient) {
-                            await Promise.all([
-                                sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
-                                sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
-                                sclient.deleteObject(`answer/${config.prefixes[i]}`).catch(() => { }),
-                            ])
-                        } else {
-                            await Promise.all([
-                                s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
-                                s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
-                                s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `answer/${config.prefixes[i]}` })).catch(() => { }),
-                            ])
-                        }
-                        if (config.minimalClient)
-                            await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>).catch((reason) => {
-                                logger(`Problem with pushing batch after informing ${reason}`, "error")
-                            })
-                        else
-                            await s3.send(new PutObjectCommand({
-                                Bucket: bucketName,
-                                Key: `pkey/${config.prefixes[i]}`,
-                                ACL: 'private',
-                                Body: serverPublicKeySend,
-                            })).catch((reason) => {
-                                logger(`Problem with pushing batch after informing ${reason}`, "error")
-                            })
-                        let clientHmacAndPub: Buffer
-                        while (true) {
-                            if (config.minimalClient) {
-                                const data = await sclient.getObject(`hmacPkey/${config.prefixes[i]}`)
-                                clientHmacAndPub = Buffer.from(await data.arrayBuffer())
-                            } else {
-                                const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
-                                clientHmacAndPub = Buffer.from(await data.Body!.transformToByteArray())
+                        let retryNow = false
+                        try {
+                                if (config.minimalClient)
+                                    await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01]))
+                                else
+                                    await s3.send(new PutObjectCommand({
+                                        Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
+                                        ACL: 'private', Body: Buffer.from([0x01]),
+                                    }))
+
+                                if (config.minimalClient) {
+                                    await Promise.all([
+                                        sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
+                                        sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
+                                    ])
+                                } else {
+                                    await Promise.all([
+                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
+                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
+                                    ])
+                                }
+
+                                if (config.minimalClient)
+                                    await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>)
+                                else
+                                    await s3.send(new PutObjectCommand({
+                                        Bucket: bucketName, Key: `pkey/${config.prefixes[i]}`,
+                                        ACL: 'private', Body: serverPublicKeySend,
+                                    }))
+
+                            let clientHmacAndPub: Buffer | null = null
+                            const waitStart = Date.now()
+                            while (Date.now() - waitStart < 30000) {
+                                try {
+                                    if (config.minimalClient) {
+                                        const data = await sclient.getObject(`hmacPkey/${config.prefixes[i]}`)
+                                        clientHmacAndPub = Buffer.from(await data.arrayBuffer())
+                                    } else {
+                                        const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
+                                        clientHmacAndPub = Buffer.from(await data.Body!.transformToByteArray())
+                                    }
+                                    break
+                                } catch {
+                                    await new Promise(r => setTimeout(r, 500))
+                                }
                             }
-                            if (!clientHmacAndPub || clientHmacAndPub.length !== 64) {
+
+                            if (!clientHmacAndPub) {
                                 get.success = false
-                                logger("Bad hmacPkey length: " + clientHmacAndPub?.length, "error")
-                                break
+                                logger("Timeout waiting for hmacPkey", "info")
+                                continue
+                            }
+                            if (clientHmacAndPub.length !== 64) {
+                                get.success = false
+                                logger("Bad hmacPkey length: " + clientHmacAndPub.length, "error")
+                                try {
+                                    if (config.minimalClient) await sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`)
+                                    else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
+                                } catch { }
+                                continue
                             }
                             if (!crypto.timingSafeEqual(clientHmacAndPub.subarray(0, 32), hmac)) {
                                 get.success = false
-                                if (config.minimalClient) // bad is 0x01 good is 0x00
-                                    await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01])).catch((reason) => {
-                                        logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                    })
-                                else
-                                    await s3.send(new PutObjectCommand({
-                                        Bucket: bucketName,
-                                        Key: `answer/${config.prefixes[i]}`,
-                                        ACL: 'private',
-                                        Body: Buffer.from([0x01]),
-                                    })).catch((reason) => {
-                                        logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                    })
-                                logger("We are under attack or this is very old", "info")
+                                logger("Mismatch, signaling client to retry", "info")
+                                try {
+                                    if (config.minimalClient)
+                                        await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01]))
+                                    else
+                                        await s3.send(new PutObjectCommand({
+                                            Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
+                                            ACL: 'private', Body: Buffer.from([0x01]),
+                                        }))
+                                } catch { }
+                                try {
+                                    if (config.minimalClient) await sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`)
+                                    else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
+                                } catch { }
+                                retryNow = true
                                 break
                             }
+
                             resetKeyReady(get)
                             get.clientPublicKey = crypto.createPublicKey({
                                 key: { kty: 'OKP', crv: 'X25519', x: clientHmacAndPub.subarray(32).toString('base64url') },
                                 format: 'jwk',
                             })
-                            await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                                publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
-                            }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
+                            await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256',
+                                crypto.diffieHellman({
+                                    publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!,
+                                }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
                             mapOfKeys.set(config.prefixes[i]!, get)
-                            logger("I APPROVEEEEEEEEEEEEEED")
-                            if (config.minimalClient)
-                                await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x00])).catch((reason) => {
-                                    logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                })
-                            else
-                                await s3.send(new PutObjectCommand({
-                                    Bucket: bucketName,
-                                    Key: `answer/${config.prefixes[i]}`,
-                                    ACL: 'private',
-                                    Body: Buffer.from([0x00]),
-                                })).catch((reason) => {
-                                    logger(`Problem with pushing batch after informing ${reason}`, "error")
-                                })
-                            if (config.minimalClient)
-                                await sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`)
-                            else
-                                await s3.send(new DeleteObjectCommand({
-                                    Bucket: bucketName,
-                                    Key: `hmacPkey/${config.prefixes[i]}`
-                                }))
+                            logger("APPROVED")
+
+                            try {
+                                if (config.minimalClient)
+                                    await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x00]))
+                                else
+                                    await s3.send(new PutObjectCommand({
+                                        Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
+                                        ACL: 'private', Body: Buffer.from([0x00]),
+                                    }))
+                            } catch { }
+
+                            try {
+                                if (config.minimalClient) {
+                                    await Promise.all([
+                                        sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
+                                        sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
+                                    ])
+                                } else {
+                                    await Promise.all([
+                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
+                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
+                                    ])
+                                }
+                            } catch { }
 
                             signalKeyReady(get)
-                            break
+                        } catch (e) {
+                            await new Promise<void>((resolve) => setTimeout(resolve, 1000))
+                            continue
+                        }
+
+                        if (retryNow) {
+                            retryNow = false
+                            await new Promise(r => setTimeout(r, 1000))
+                            continue
                         }
                     }
                 } catch (e) {
