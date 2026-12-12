@@ -758,6 +758,19 @@ if (mode == "http") {
                         }
                         logger("khar")
                     } else if (mode == "s3") {
+                        if (config.minimalClient) {
+                            await Promise.all([
+                                sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
+                                sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
+                                sclient.deleteObject(`answer/${config.prefixes[i]}`).catch(() => { }),
+                            ])
+                        } else {
+                            await Promise.all([
+                                s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
+                                s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
+                                s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `answer/${config.prefixes[i]}` })).catch(() => { }),
+                            ])
+                        }
                         if (config.minimalClient)
                             await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>).catch((reason) => {
                                 logger(`Problem with pushing batch after informing ${reason}`, "error")

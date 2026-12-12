@@ -5,7 +5,7 @@ import { Redis } from 'ioredis'
 import PQueue from 'p-queue'
 import config from "../config.json" with {type: 'json'}
 import { S3Client as S3Light } from '@bradenmacdonald/s3-lite-client'
-import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, type GetObjectCommandOutput } from '@aws-sdk/client-s3'
 import { buildQueryString } from '@smithy/querystring-builder'
 import { Impit } from 'impit'
 import { Readable } from 'stream'
@@ -472,31 +472,28 @@ setImmediate(async () => {
                     })).catch((reason) => {
                         logger(`Problem with pushing batch after informing ${reason}`, "error")
                     })
-                while (true) {
-                    try {
-                        if (config.minimalClient) {
-                            const data = await sclient.getObject(`answer/${config.prefix}`)
-                            const answer = Buffer.from(await data.arrayBuffer())
-                            if (answer.equals(Buffer.from([0x01]))) {
-                                await new Promise((resolve) => setTimeout(resolve, 1000))
-                                continue
-                            }
-                        } else {
-                            const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefix}` }))
-                            const answer = Buffer.from(await data.Body!.transformToByteArray())
-                            if (answer.equals(Buffer.from([0x01]))) {
-                                await new Promise((resolve) => setTimeout(resolve, 1000))
-                                continue
-                            }
-                        }
-                        logger("Done", "info")
-                        break
-                    } catch (e) {
-                        await new Promise((resolve) => setTimeout(resolve, 1000))
-                        continue
-                    }
-                }
 
+
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    let answerOk = false
+                    while (true) {
+                        try {
+                            const data = config.minimalClient
+                                ? await sclient.getObject(`answer/${config.prefix}`)
+                                : await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `answer/${config.prefix}` }))
+                            const buf = config.minimalClient
+                                ? Buffer.from(await (data as Response).arrayBuffer())
+                                : Buffer.from(await (data as GetObjectCommandOutput).Body!.transformToByteArray())
+                            if (buf.equals(Buffer.from([0x01]))) {
+                                logger("Server rejected hmac, retrying exchange", "info")
+                                break
+                            }
+                            if (buf.equals(Buffer.from([0x00]))) { answerOk = true; break }
+                        } catch { }
+                        await new Promise(r => setTimeout(r, 1000))
+                    }
+                    if (answerOk) break
+                }
                 await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                     publicKey: serverPublicPKey, privateKey: key.privateKey
                 }), Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
