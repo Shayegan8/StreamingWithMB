@@ -413,7 +413,7 @@ setImmediate(async () => {
                     await conn1.lpush(`hmacPkey/${config.prefix}`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
                     await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
+                    }), Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
                     signalKeyReady()
                 } finally {
                     conn1.disconnect()
@@ -458,7 +458,7 @@ setImmediate(async () => {
                     })
                 await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                     publicKey: serverPublicPKey, privateKey: key.privateKey
-                }), Buffer.from(config.hmacSHA256, 'base64'), 'sex', 32)))
+                }), Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
                 signalKeyReady()
             }
         } catch (e) {
@@ -726,9 +726,8 @@ const server = net.createServer((socket) => {
                             dh.dh = crypto.diffieHellman({
                                 publicKey: serverPublicPKey, privateKey: privateKey
                             })
-
-                            usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'normal', 32))
-                            usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), 'ack', 32))
+                            usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), `normal${connectionID}`, 32))
+                            usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), `ack${connectionID}`, 32))
                             keysReady()
                         })
                         let cipher: crypto.CipherCCM
