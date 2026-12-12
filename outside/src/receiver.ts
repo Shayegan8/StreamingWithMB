@@ -1,5 +1,5 @@
 import net, { Socket } from 'net'
-import dns, { resolve } from 'dns/promises'
+import dns from 'dns/promises'
 import { Redis } from 'ioredis'
 import { exit } from 'process'
 import PQueue, { PriorityQueue, type QueueAddOptions } from 'p-queue'
@@ -7,13 +7,11 @@ import crypto from 'node:crypto'
 import { S3Client as S3Light } from '@bradenmacdonald/s3-lite-client'
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import https from 'https'
-import http, { get } from 'http'
+import http from 'http'
 
 import config from "../config.json" with {type: 'json'}
 
 const mode = config.mode
-
-const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>()
 
 function bufferToUuid(buf: Buffer) {
     const hex = buf.toString('hex');
@@ -136,6 +134,7 @@ function makeIv12Byte(n: bigint): Buffer {
 }
 
 if (mode == "http") {
+    const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>()
     let symmetricKey = Buffer.from(config.symmetricKey, "hex")
     const server = http.createServer(async (req, resp) => {
         try {
@@ -445,156 +444,158 @@ if (mode == "http") {
             await pq.add(async () => {
                 try {
                     if (config.minimalClient) {
-                        const ls = await Array.fromAsync(sclient.listObjects({ prefix: `dead/` }), (entry) => entry.key.split('/')![1]!)
                         await Promise.all(config.prefixes.map(async (key) => {
+                            const ls = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/dead/` }), (entry) => entry.key.split('/')![2]!)
                             const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/informs/` }), (entry) => entry.key)
                             await Promise.all(ls2.map(async (k) => await sclient.deleteObject(k)))
-                        }))
-                        logger("hmm")
-                        if (!ls.length) {
-                            logger(`Nothing to delete`, "info")
-                            return
-                        } else
-                            logger(`Letsadw collect some garbage`, "info")
-                        await Promise.all(ls.map(async key => {
-                            const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `appserver,${key}/` }), (entry) => entry.key.split('/')![1]!)
-                            await Promise.all(lsAppServer.map(async appServerSeq =>
-                                await sclient.deleteObject(`appserver,${key}/${appServerSeq}`)))
-                            const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `proxy,${key}/` }), (entry) => entry.key.split('/')![1]!)
-                            await Promise.all(lsProxy.map(async proxySeq =>
-                                await sclient.deleteObject(`proxy,${key}/${proxySeq}`)))
-                            const lsProxyBand = await Array.fromAsync(sclient.listObjects({ prefix: `proxyband,${key}/` }), (entry) => entry.key.split('/')![1]!)
-                            await Promise.all(lsProxyBand.map(async proxyBandSeq =>
-                                await sclient.deleteObject(`proxyband,${key}/${proxyBandSeq}`)))
-                            await sclient.deleteObject(`dead/${key}`)
+                            logger("hmm")
+                            if (!ls.length) {
+                                logger(`Nothing to delete`, "info")
+                                return
+                            } else
+                                logger(`Letsadw collect some garbage`, "info")
+                            await Promise.all(ls.map(async key1 => {
+                                const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/appserver,${key1}/` }), (entry) => entry.key.split('/')![2]!)
+                                await Promise.all(lsAppServer.map(async appServerSeq =>
+                                    await sclient.deleteObject(`${key}/appserver,${key1}/${appServerSeq}`)))
+                                const lsProxy = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/proxy,${key1}/` }), (entry) => entry.key.split('/')![2]!)
+                                await Promise.all(lsProxy.map(async proxySeq =>
+                                    await sclient.deleteObject(`${key}/proxy,${key1}/${proxySeq}`)))
+                                const lsProxyBand = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/proxyband,${key1}/` }), (entry) => entry.key.split('/')![2]!)
+                                await Promise.all(lsProxyBand.map(async proxyBandSeq =>
+                                    await sclient.deleteObject(`${key}/proxyband,${key1}/${proxyBandSeq}`)))
+                                await sclient.deleteObject(`${key}/dead/${key1}`)
+                            }))
+
                         }))
                     } else {
-                        const ls = await justForDelete.send(new ListObjectsV2Command({
-                            Bucket: bucketName,
-                            Prefix: `dead/`,
-                        }))
-                        if (!ls.Contents?.length) {
-                            logger(`Nothing to delete`, "info")
-                            return
-                        } else {
-                            logger("Lets delete", "info")
-                        }
-                        const ls2 = await justForDelete.send(new ListObjectsV2Command({
-                            Bucket: bucketName,
-                            Prefix: `informs/`,
-                        }))
-                        const informsContents = ls2.Contents?.map(key => ({ Key: key.Key! }))
-                        try {
-                            if (informsContents && informsContents.length > 0)
-                                if (!config.deleteManual)
-                                    await justForDelete.send(
-                                        new DeleteObjectsCommand({
-                                            Bucket: bucketName,
-                                            Delete: {
-                                                Objects: informsContents
-                                            },
-                                        })
-                                    )
-                                else
-                                    Promise.all(informsContents.map(async (key) => {
-                                        await justForDelete.send(new DeleteObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: key.Key
-                                        }))
-                                    }))
-                        } catch (e) {
-                            logger("Failed to delete with DeleteObjectsCommand", "info")
-                            logger(e as any)
-                        }
-                        await Promise.all(ls.Contents.map(async (_obj) => justForDelete.send))
-                        await Promise.all(ls.Contents.map((async (_objectUUID) => {
-                            logger(`In promise ${_objectUUID.Key} and apps`)
-                            const deadUUID = _objectUUID.Key?.split('/')![1]!
-                            const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
+                        await Promise.all(config.prefixes.map(async (key) => {
+                            const ls = await justForDelete.send(new ListObjectsV2Command({
                                 Bucket: bucketName,
-                                Prefix: `appserver,${deadUUID}/`,
+                                Prefix: `${key}/dead/`,
                             }))
-                            logger(`${lsAppServer.Contents}`)
-                            const lsProxy = await justForDelete.send(new ListObjectsV2Command({
+                            if (!ls.Contents?.length) {
+                                logger(`Nothing to delete`, "info")
+                                return
+                            } else {
+                                logger("Lets delete", "info")
+                            }
+                            const ls2 = await justForDelete.send(new ListObjectsV2Command({
                                 Bucket: bucketName,
-                                Prefix: `proxy,${deadUUID}/`,
+                                Prefix: `${key}/informs/`,
                             }))
-                            const lsProxyBand = await justForDelete.send(new ListObjectsV2Command({
-                                Bucket: bucketName,
-                                Prefix: `proxyband,${deadUUID}/`,
-                            }))
-                            const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key! }))
-                            const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key! }))
-                            const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key! }))
+                            const informsContents = ls2.Contents?.map(key1 => ({ Key: key1.Key! }))
                             try {
-                                logger(`heeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeey ${proxyBandContents?.length}, ${proxyBandContents}`)
-                                if (proxyBandContents && proxyBandContents.length > 0)
-                                    if (!config.deleteManual) {
-                                        logger("Deleting all these shits")
-                                        //console.log(proxyBandContents)
-                                        await justForDelete.send(
-                                            new DeleteObjectsCommand({
-                                                Bucket: bucketName,
-                                                Delete: {
-                                                    Objects: proxyBandContents
-                                                },
-                                            })
-                                        )
-                                        logger("Delete done")
-                                    }
-                                    else
-                                        await Promise.all(proxyBandContents.map(async (key) => {
-                                            await justForDelete.send(new DeleteObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: key.Key
-                                            }))
-                                        }))
-                                logger(`app ${appServerContents?.length} ${appServerContents}`)
-                                if (appServerContents && appServerContents.length > 0)
+                                if (informsContents && informsContents.length > 0)
                                     if (!config.deleteManual)
                                         await justForDelete.send(
                                             new DeleteObjectsCommand({
                                                 Bucket: bucketName,
                                                 Delete: {
-                                                    Objects: appServerContents
+                                                    Objects: informsContents
                                                 },
                                             })
                                         )
                                     else
-                                        await Promise.all(appServerContents.map(async (key) => {
+                                        Promise.all(informsContents.map(async (key) => {
                                             await justForDelete.send(new DeleteObjectCommand({
                                                 Bucket: bucketName,
                                                 Key: key.Key
                                             }))
                                         }))
-                                logger(`proxy ${proxyContents?.length} ${proxyContents}`)
-                                if (proxyContents && proxyContents.length > 0)
-                                    if (!config.deleteManual)
-                                        await justForDelete.send(
-                                            new DeleteObjectsCommand({
-                                                Bucket: bucketName,
-                                                Delete: {
-                                                    Objects: proxyContents
-                                                },
-                                            })
-                                        )
-                                    else
-                                        await Promise.all(proxyContents.map(async (key) => {
-                                            await justForDelete.send(new DeleteObjectCommand({
-                                                Bucket: bucketName,
-                                                Key: key.Key
-                                            }))
-                                        }))
-                                await justForDelete.send(new DeleteObjectCommand({
-                                    Bucket: bucketName,
-                                    Key: _objectUUID.Key
-                                }))
-
                             } catch (e) {
                                 logger("Failed to delete with DeleteObjectsCommand", "info")
                                 logger(e as any)
                             }
-                        })))
+                            await Promise.all(ls.Contents.map((async (_objectUUID) => {
+                                logger(`In promise ${_objectUUID.Key} and apps`)
+                                const deadUUID = _objectUUID.Key?.split('/')![2]!
+                                const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
+                                    Bucket: bucketName,
+                                    Prefix: `${key}/appserver,${deadUUID}/`,
+                                }))
+                                logger(`${lsAppServer.Contents}`)
+                                const lsProxy = await justForDelete.send(new ListObjectsV2Command({
+                                    Bucket: bucketName,
+                                    Prefix: `${key}/proxy,${deadUUID}/`,
+                                }))
+                                const lsProxyBand = await justForDelete.send(new ListObjectsV2Command({
+                                    Bucket: bucketName,
+                                    Prefix: `${key}/proxyband,${deadUUID}/`,
+                                }))
+                                const appServerContents = lsAppServer.Contents?.map(key => ({ Key: key.Key! }))
+                                const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key! }))
+                                const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key! }))
+                                try {
+                                    logger(`heeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeey ${proxyBandContents?.length}, ${proxyBandContents}`)
+                                    if (proxyBandContents && proxyBandContents.length > 0)
+                                        if (!config.deleteManual) {
+                                            logger("Deleting all these shits")
+                                            //console.log(proxyBandContents)
+                                            await justForDelete.send(
+                                                new DeleteObjectsCommand({
+                                                    Bucket: bucketName,
+                                                    Delete: {
+                                                        Objects: proxyBandContents
+                                                    },
+                                                })
+                                            )
+                                            logger("Delete done")
+                                        }
+                                        else
+                                            await Promise.all(proxyBandContents.map(async (key) => {
+                                                await justForDelete.send(new DeleteObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: key.Key
+                                                }))
+                                            }))
+                                    logger(`app ${appServerContents?.length} ${appServerContents}`)
+                                    if (appServerContents && appServerContents.length > 0)
+                                        if (!config.deleteManual)
+                                            await justForDelete.send(
+                                                new DeleteObjectsCommand({
+                                                    Bucket: bucketName,
+                                                    Delete: {
+                                                        Objects: appServerContents
+                                                    },
+                                                })
+                                            )
+                                        else
+                                            await Promise.all(appServerContents.map(async (key) => {
+                                                await justForDelete.send(new DeleteObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: key.Key
+                                                }))
+                                            }))
+                                    logger(`proxy ${proxyContents?.length} ${proxyContents}`)
+                                    if (proxyContents && proxyContents.length > 0)
+                                        if (!config.deleteManual)
+                                            await justForDelete.send(
+                                                new DeleteObjectsCommand({
+                                                    Bucket: bucketName,
+                                                    Delete: {
+                                                        Objects: proxyContents
+                                                    },
+                                                })
+                                            )
+                                        else
+                                            await Promise.all(proxyContents.map(async (key) => {
+                                                await justForDelete.send(new DeleteObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: key.Key
+                                                }))
+                                            }))
+                                    await justForDelete.send(new DeleteObjectCommand({
+                                        Bucket: bucketName,
+                                        Key: _objectUUID.Key
+                                    }))
+
+                                } catch (e) {
+                                    logger("Failed to delete with DeleteObjectsCommand", "info")
+                                    logger(e as any)
+                                }
+                            })))
+                        }))
                     }
                 } catch (e) {
                     logger(`failed to delete ${e}`, "error")
@@ -659,9 +660,12 @@ if (mode == "http") {
         ready?: boolean,
         waiters?: Array<() => void>,
         tim?: number,
+        timOld?: number
         success?: boolean,
         hmac?: Buffer,
-        hmacOld?: Buffer
+        hmacOld?: Buffer,
+        sockets?: Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>,
+        seenInforms?: Map<string, any> // might be absurd but i do this to make map collide leaser
     }> = new Map()
     for (let i = 0; i < config.prefixes.length; i++)
         mapOfKeys.set(config.prefixes[i]!, {
@@ -670,6 +674,8 @@ if (mode == "http") {
             success: false,
             key: crypto.generateKeyPairSync('x25519'),
             waiters: [],
+            sockets: new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>(),
+            seenInforms: new Map<string, any>,
             symmetricKeyQueue: new PQueue({ concurrency: 1 })
         })
 
@@ -679,10 +685,13 @@ if (mode == "http") {
                 const get = mapOfKeys.get(config.prefixes[i]!)!
                 if ((Date.now() - get.tim!) > 300000) {
                     get.success = true
+                    get.tim = Date.now()
+                    get.timOld = get.tim!
                     mapOfKeys.set(config.prefixes[i]!, get)
                 }
+                //if (get.timOld && (Date.now() - get.timOld) > 600000)
+                //    get.seenInforms?.clear()
                 if (get.serverPrivateKey && get.serverPublicKey && get.success) {
-                    get.tim = Date.now()
                     get.serverPrivateKeyOld = get.key!.privateKey
                     get.serverPublicKeyOld = get.key!.publicKey
                     get.clientPublicKeyOld = get.clientPublicKey!
@@ -778,7 +787,20 @@ if (mode == "http") {
                             }
                             if (!crypto.timingSafeEqual(clientHmacAndPub.subarray(0, 32), hmac)) {
                                 get.success = false
-                                logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK S3", "error")
+                                if (config.minimalClient) // bad is 0x01 good is 0x00
+                                    await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01])).catch((reason) => {
+                                        logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                    })
+                                else
+                                    await s3.send(new PutObjectCommand({
+                                        Bucket: bucketName,
+                                        Key: `answer/${config.prefixes[i]}`,
+                                        ACL: 'private',
+                                        Body: Buffer.from([0x01]),
+                                    })).catch((reason) => {
+                                        logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                    })
+                                logger("We are under attack or this is very old", "info")
                                 break
                             }
                             resetKeyReady(get)
@@ -790,46 +812,67 @@ if (mode == "http") {
                                 publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
                             }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
                             mapOfKeys.set(config.prefixes[i]!, get)
+                            logger("I APPROVEEEEEEEEEEEEEED")
+                            if (config.minimalClient)
+                                await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x00])).catch((reason) => {
+                                    logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                })
+                            else
+                                await s3.send(new PutObjectCommand({
+                                    Bucket: bucketName,
+                                    Key: `answer/${config.prefixes[i]}`,
+                                    ACL: 'private',
+                                    Body: Buffer.from([0x00]),
+                                })).catch((reason) => {
+                                    logger(`Problem with pushing batch after informing ${reason}`, "error")
+                                })
+                            if (config.minimalClient)
+                                await sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`)
+                            else
+                                await s3.send(new DeleteObjectCommand({
+                                    Bucket: bucketName,
+                                    Key: `hmacPkey/${config.prefixes[i]}`
+                                }))
+
                             signalKeyReady(get)
                             break
                         }
                     }
                 } catch (e) {
-                    logger(e as any)
                     await new Promise<void>((resolve) => setTimeout(resolve, 1000))
                     continue
                 }
-
             }
         })
     }
 
-    async function popperBuffer2(key: string, connectionID: string, ctl: AbortController) {
+    async function popperBuffer2(key: string, prefix: string, connectionID: string, ctl: AbortController) {
         let delay = 10
         for (let i = 0; i < 200; i++) {
             try {
                 logger("Again here")
                 if (ctl.signal.aborted) {
                     logger("Freeing memory")
-                    sockets.delete(connectionID)
+                    if (mapOfKeys.get(key)?.sockets?.has(connectionID))
+                        mapOfKeys.get(key)?.sockets?.delete(connectionID)
                     if (config.minimalClient)
-                        sclient.putObject(`dead/${connectionID}`, "0")
+                        sclient.putObject(`${prefix}/dead/${connectionID}`, "0")
                     else
                         s3.send(new PutObjectCommand({
                             Bucket: bucketName,
-                            Key: `dead/${connectionID}`,
+                            Key: `${prefix}/dead/${connectionID}`,
                             ACL: 'private',
                             Body: "0",
                         }))
-                    break
+                    return undefined
                 }
                 logger("he?")
                 let bod: Buffer
                 if (config.minimalClient) {
-                    const data = await sclient.getObject(key)
+                    const data = await sclient.getObject(`${key}`)
                     bod = Buffer.from(new Uint8Array(await data.arrayBuffer()))
                 } else {
-                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
+                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `${key}` }))
                     bod = Buffer.from(await data.Body!.transformToByteArray())
                 }
                 return bod
@@ -843,10 +886,6 @@ if (mode == "http") {
 
     const prefixIndex = (p: string) => config.prefixes.indexOf(p)
     const secretFor = (p: string) => Buffer.from(config.hmacSHA256s[prefixIndex(p)]!, 'base64')
-    /*
-    Checking should be like this
-    Can we something without any collision? uuids can have collision,
-    */
     const callback = (payload: Uint8Array<ArrayBufferLike>, prefix: string) => {
         setImmediate(async () => {
             try {
@@ -855,7 +894,8 @@ if (mode == "http") {
                 const extractIv = payload.subarray(0, 12)
                 const tag = payload.subarray(12, 28)
                 const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 44)))
-                if (sockets.has(connectionID)) {
+                await keyReady(mapOfKeys.get(prefix))
+                if (mapOfKeys.get(prefix)!.seenInforms!.has(connectionID)) {
                     logger("Already exists! dropping", "error")
                     return
                 }
@@ -863,7 +903,6 @@ if (mode == "http") {
                 logger("Subarjerk after")
                 let decipher: crypto.DecipherGCM
                 logger("waiting")
-                await keyReady(mapOfKeys.get(prefix))
                 logger("Waiting done")
                 let bbad = false
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => {
@@ -893,7 +932,9 @@ if (mode == "http") {
                     return
                 }
                 decipher!.setAuthTag(tag)
+                decipher!.setAAD(payload.subarray(28, 44), { plaintextLength: encryptedChunk.length })
                 const decryptedChunk1 = Buffer.concat([decipher!.update(encryptedChunk), decipher!.final()])
+                mapOfKeys.get(prefix)!.seenInforms!.set(connectionID, {})
                 const things = decryptedChunk1.toString('utf8').split(',')!
                 const dstaddr = things[0]!
                 const dstport = parseInt(things[1]!)
@@ -990,7 +1031,8 @@ if (mode == "http") {
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
                             clearInterval(interv!)
-                            sockets.delete(connectionID)
+                            mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                            mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                         }
                     }, 10000)
 
@@ -999,7 +1041,7 @@ if (mode == "http") {
                 const interv = mode == "redis" ? setInterval(async () => {
                     let buffered: Uint8Array<ArrayBufferLike> | undefined
                     if (mode == "redis") {
-                        buffered = (await ackconn!.brpopBuffer(`ack,${connectionID}`, 0))?.[1]
+                        buffered = (await ackconn!.brpopBuffer(`${prefix}/ack,${connectionID}`, 0))?.[1]
                         if (!buffered) {
                             logger("Buffered issue")
                             return
@@ -1031,10 +1073,10 @@ if (mode == "http") {
                                 logger("Err?")
                                 let bod: Buffer
                                 if (config.minimalClient) {
-                                    const data = await sclient.getObject(`proxyband,${connectionID}/${inSeq}`)
+                                    const data = await sclient.getObject(`${prefix}/proxyband,${connectionID}/${inSeq}`)
                                     bod = Buffer.from(await data.arrayBuffer())
                                 } else {
-                                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `proxyband,${connectionID}/${inSeq}` }))
+                                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `${prefix}/proxyband,${connectionID}/${inSeq}` }))
                                     bod = Buffer.from(await data.Body!.transformToByteArray())
                                 }
                                 bandwidth.dumber = parseInt(bod.toString())
@@ -1055,33 +1097,25 @@ if (mode == "http") {
                 while (mode == "s3" ? !(aborti.signal.aborted) : true) {
                     let request: Buffer | undefined
                     if (mode != "s3") {
-                        request = (await blconn1!.brpopBuffer(`proxy,${connectionID}/${inSeq}`, 0))?.[1]
+                        request = (await blconn1!.brpopBuffer(`${prefix}/proxy,${connectionID}/${inSeq}`, 0))?.[1]
                     } else {
-                        logger(`proxy,${connectionID}/${inSeq}`)
-                        request = await popperBuffer2(`proxy,${connectionID}/${inSeq}`, connectionID, aborti)
+                        logger(`${prefix}/proxy,${connectionID}/${inSeq}`)
+                        request = await popperBuffer2(`${prefix}/proxy,${connectionID}/${inSeq}`, prefix, connectionID, aborti)
                     }
                     logger("IS this because of that proxy, shit?")
                     if (!request) {
                         logger("Request issue")
-                        sockets.get(connectionID)?.socket?.end()
-                        sockets.delete(connectionID)
+                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.end()
+                        mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                        mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                         if (mode == "redis") {
                             clearInterval(pinger!)
-                            await blconn1!.del(`appserver,${connectionID}`)
+                            await blconn1!.del(`${prefix}/appserver,${connectionID}`)
                             blconn1!.quit().catch(() => { })
                             ackconn!.quit().catch(() => { })
                             clearInterval(interv!)
-                        } else {
-                            if (config.minimalClient)
-                                sclient.putObject(`dead/${connectionID}`, "0")
-                            else
-                                s3.send(new PutObjectCommand({
-                                    Bucket: bucketName,
-                                    Key: `dead/${connectionID}`,
-                                    ACL: 'private',
-                                    Body: "0",
-                                }))
                         }
+                        aborti.abort()
                         break
                     }
                     logger("After match, the version being used " + inSeq)
@@ -1106,20 +1140,24 @@ if (mode == "http") {
                     logger("The version now we want after " + inSeq)
                     if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
                         logger("Freeing memory from client")
-                        sockets.get(connectionID)?.socket?.end()
-                        sockets.delete(connectionID)
+                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.end()
+                        mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                        mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                         aborti.abort()
-                        clearInterval(pinger!)
-                        clearInterval(interv!)
-                        await blconn1!.del(`proxy,${connectionID}`)
-                        blconn1!.quit().catch(() => { })
-                        ackconn!.quit().catch(() => { })
+                        if (mode == "redis") {
+                            clearInterval(interv!)
+                            clearInterval(pinger!)
+                            blconn1!.quit().catch(() => { })
+                            ackconn!.quit().catch(() => { })
+                            mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                            mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
+                        }
                         break
                     }
                     const newVersion = decryptedChunk.subarray(0, 10)
                     inSeq = newVersion.toString('hex')
                     const realMsg = decryptedChunk.subarray(10)
-                    if (!sockets.has(connectionID)) {
+                    if (!mapOfKeys.get(prefix)!.sockets!.has(connectionID)) {
                         let fastestWorkingIP: string | undefined
                         if (atyp === "3")
                             fastestWorkingIP = await getFastestIP(dstaddr, dstport)
@@ -1137,17 +1175,17 @@ if (mode == "http") {
                             const tag = cipher.getAuthTag()
                             if (mode != "s3") {
                                 logger("This shit")
-                                await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                 logger("Got fucking done")
                             } else {
                                 logger("Ok before of this portion!")
                                 try {
                                     if (config.minimalClient) {
-                                        await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                        await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                     } else {
                                         await s3.send(new PutObjectCommand({
                                             Bucket: bucketName,
-                                            Key: `appserver,${connectionID}/${outSeq}`,
+                                            Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
                                             ACL: 'private',
                                             Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
                                         }))
@@ -1163,25 +1201,38 @@ if (mode == "http") {
                                 blconn1!.quit().catch(() => { })
                                 ackconn!.quit().catch(() => { })
                             }
-                            sockets.delete(connectionID)
+                            mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                            mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             break
                         }
                         logger('Hexi serverIv: ' + makeIv12Byte(serverIv).toString('hex'))
                         const appServer = net.createConnection(dstport, fastestWorkingIP)
                         appServer.on('end', () => {
                             logger("Server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaborti")
+                            aborti.abort()
                             if (mode == "redis") {
                                 clearInterval(interv!)
                                 clearInterval(pinger!)
                                 blconn1!.quit().catch(() => { })
                                 ackconn!.quit().catch(() => { })
-                                sockets.delete(connectionID)
-                            } else {
-                                aborti.abort()
+                                mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                                mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
+                            }
+                        })
+                        appServer.setTimeout(60000)
+                        appServer.on('timeout', () => {
+                            aborti.abort()
+                            if (mode == "redis") {
+                                clearInterval(interv!)
+                                clearInterval(pinger!)
+                                blconn1!.quit().catch(() => { })
+                                ackconn!.quit().catch(() => { })
+                                mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                                mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             }
                         })
 
-                        sockets.set(connectionID, { socket: appServer })
+                        mapOfKeys.get(prefix)!.sockets!.set(connectionID, { socket: appServer })
                         const res = await new Promise<Boolean>((resolve) => {
                             const connectionTimeout = setTimeout(() => {
                                 if (appServer)
@@ -1200,7 +1251,8 @@ if (mode == "http") {
                             })
                         })
                         if (!res) {
-                            sockets.delete(connectionID)
+                            mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                            mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             if (mode == "redis") {
                                 clearInterval(interv!)
                                 clearInterval(pinger!)
@@ -1210,7 +1262,7 @@ if (mode == "http") {
                             break
                         }
 
-                        sockets.get(connectionID)?.socket?.write(realMsg!)
+                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.write(realMsg!)
 
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
@@ -1244,15 +1296,15 @@ if (mode == "http") {
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
                                             logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
-                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                            await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                         } else {
                                             try {
                                                 if (config.minimalClient) {
-                                                    await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                                    await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                                 } else {
                                                     await s3.send(new PutObjectCommand({
                                                         Bucket: bucketName,
-                                                        Key: `appserver,${connectionID}/${outSeq}`,
+                                                        Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
                                                         ACL: 'private',
                                                         Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
                                                     }))
@@ -1289,16 +1341,16 @@ if (mode == "http") {
                                         const tag = cipher.getAuthTag()
                                         if (mode != "s3") {
                                             logger("YOU MEAN IM PUSHING TO THIS ASSHOLE?")
-                                            await conn!.lpush(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                            await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                         } else {
                                             logger("Sending appserver chunk in timeout")
                                             try {
                                                 if (config.minimalClient) {
-                                                    await sclient.putObject(`appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                                    await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                                 } else {
                                                     await s3.send(new PutObjectCommand({
                                                         Bucket: bucketName,
-                                                        Key: `appserver,${connectionID}/${outSeq}`,
+                                                        Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
                                                         ACL: 'private',
                                                         Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
                                                     }))
@@ -1316,7 +1368,7 @@ if (mode == "http") {
                             })
                         })
                     } else
-                        sockets.get(connectionID)?.socket?.write(realMsg!)
+                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.write(realMsg!)
                 }
             } catch (e) {
                 logger(e as any)
