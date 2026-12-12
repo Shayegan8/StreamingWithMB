@@ -12,6 +12,10 @@ I didn't care about this much, so you should make backpressure yourself which ca
 # More Important
 Encryption sucks for http mode, but in other modes its really fine it has forward secrecy, replay attack protection with iv of course ivs cant collide, it has everything provider cant access anydata of yours, it just can block connections
 
+# VERY VERY Important
+If somehow your hkdfSHA256 gets leaked, well its not a guessable thing but if its get leaked your connection can be hijacked easily in client side, its like tls key leak
+Of course they keep it in a place to not be leaked you know? It shouldn't be rotated anyway cause it shouldn't be transmitted too, Tt shouldn't be leaked in first place, If i add an asymmetric signing/verification after it they can dos it, with authentication api even without it, no one can fuck this except people have hands on our message buses (like provider)
+
 # How it works?
 Well cdn mode is too clear its just a simple api that gives you bullshit chunk but i explain s3 and redis mode
 Well the connection happens like this (not telling encryption yet)\
