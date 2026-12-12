@@ -69,7 +69,11 @@ Sample config.json that should be in current directory you run the proxy client
     "hostname": "e.g cdn, your api destination",
     "logger": false,
     "delete": true,
-    "hmacSHA256": "generated key explained above"
+    "hmacSHA256": "generated key explained above",
+    "prefixes": [
+        "0",
+        "This is for deletion, in future we will have hmacSHA256s too, with a configuration wiring secap front api to this stations"
+    ],
 }
 ```
 
@@ -96,7 +100,7 @@ config.json sample for vpn server
     "concurrency": 2500, // how much a prefix can make callback (socket)
     "logger": false,
     "delete": false,
-    "hmacSHA256": "..."
+    "hmacSHA256s": ["..."]
 }
 ```
 
