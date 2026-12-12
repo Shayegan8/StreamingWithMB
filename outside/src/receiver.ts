@@ -646,7 +646,9 @@ if (mode == "http") {
         ready?: boolean,
         waiters?: Array<() => void>,
         tim?: number,
-        success?: boolean
+        success?: boolean,
+        hmac?: Buffer,
+        hmacOld?: Buffer
     }> = new Map()
     for (let i = 0; i < config.prefixes.length; i++)
         mapOfKeys.set(config.prefixes[i]!, {
@@ -671,6 +673,7 @@ if (mode == "http") {
                     get.serverPrivateKeyOld = get.key!.privateKey
                     get.serverPublicKeyOld = get.key!.publicKey
                     get.clientPublicKeyOld = get.clientPublicKey!
+                    get.hmacOld = get.hmac!
                     get.key = crypto.generateKeyPairSync('x25519')
                 }
                 get.oldSymmetricKey = get.symmetricKey!
@@ -678,6 +681,7 @@ if (mode == "http") {
                 get.serverPublicKey = get.key!.publicKey
                 const serverPublicKeySend = Buffer.from(get.serverPublicKey.export({ format: 'jwk' }).x!, 'base64url')
                 const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256s[i]!, 'base64')).update(serverPublicKeySend).digest()
+                get.hmac = hmac
                 mapOfKeys.set(config.prefixes[i]!, get)
                 try {
                     if (mode == "redis") {
@@ -722,7 +726,7 @@ if (mode == "http") {
                             })
                             await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                 publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
-                            }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), 'sex', 32)))
+                            }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
                             logger("I approved")
                             get.success = false
                             mapOfKeys.set(config.prefixes[i]!, get)
@@ -761,7 +765,7 @@ if (mode == "http") {
                             }
                             if (!crypto.timingSafeEqual(clientHmacAndPub.subarray(0, 32), hmac)) {
                                 get.success = false
-                                logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
+                                logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK S3", "error")
                                 break
                             }
                             resetKeyReady(get)
@@ -771,7 +775,7 @@ if (mode == "http") {
                             })
                             await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                 publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
-                            }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), 'sex', 32)))
+                            }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
                             mapOfKeys.set(config.prefixes[i]!, get)
                             signalKeyReady(get)
                             break
@@ -846,14 +850,14 @@ if (mode == "http") {
                     console.log(mapOfKeys.get(prefix)!.serverPrivateKey)
                     const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: mapOfKeys.get(prefix)!.clientPublicKey!, privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
-                    }), secretFor(prefix), 'sex', 32))
+                    }), secretFor(prefix), mapOfKeys.get(prefix)!.hmac!, 32))
                     if (compare.equals(mapOfKeys.get(prefix)!.symmetricKey!))
                         decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv)
                     else
                         try {
                             const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                 publicKey: mapOfKeys.get(prefix)!.clientPublicKeyOld!, privateKey: mapOfKeys.get(prefix)!.serverPrivateKeyOld!
-                            }), secretFor(prefix), 'sex', 32))
+                            }), secretFor(prefix), mapOfKeys.get(prefix)!.hmacOld!, 32))
                             if (mapOfKeys.get(prefix)!.oldSymmetricKey!.equals(compare2))
                                 decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.oldSymmetricKey!, extractIv)
                             else
@@ -910,8 +914,8 @@ if (mode == "http") {
                 if (!dh.dh)
                     return // Well we got an inform that was saying wrong publicKey so we just drop everything
 
-                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, secretFor(prefix), 'normal', 32))
-                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, secretFor(prefix), 'ack', 32))
+                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, secretFor(prefix), `normal${connectionID}`, 32))
+                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, secretFor(prefix), `ack${connectionID}`, 32))
 
                 logger("THE LENGTH " + usingSymmetricKey1.length)
 
