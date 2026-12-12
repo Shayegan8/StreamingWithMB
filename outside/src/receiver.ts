@@ -14,7 +14,6 @@ import config from "../config.json" with {type: 'json'}
 const mode = config.mode
 
 const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>()
-const consumedInforms = new Map<Buffer, {}>()
 
 function bufferToUuid(buf: Buffer) {
     const hex = buf.toString('hex');
@@ -855,12 +854,12 @@ if (mode == "http") {
                 // Its for inform this can be random
                 const extractIv = payload.subarray(0, 12)
                 const tag = payload.subarray(12, 28)
-                const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 45)))
+                const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 44)))
                 if (sockets.has(connectionID)) {
                     logger("Already exists! dropping", "error")
                     return
                 }
-                const encryptedChunk = payload.subarray(45)
+                const encryptedChunk = payload.subarray(44)
                 logger("Subarjerk after")
                 let decipher: crypto.DecipherGCM
                 logger("waiting")
@@ -901,7 +900,7 @@ if (mode == "http") {
                 const atyp = things[2]!
                 logger("HEY")
                 const ourPublicKey = crypto.createPublicKey({
-                    key: { kty: 'OKP', crv: 'X25519', x: things[5]! }, // serverPublicKey
+                    key: { kty: 'OKP', crv: 'X25519', x: things[4]! }, // serverPublicKey
                     format: 'jwk',
                 })
                 let clientIv = 0n
