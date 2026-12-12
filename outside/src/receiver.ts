@@ -14,8 +14,22 @@ import config from "../config.json" with {type: 'json'}
 const mode = config.mode
 
 const sockets = new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>()
+const consumedInforms = new Map<Buffer, {}>()
+
+function bufferToUuid(buf: Buffer) {
+    const hex = buf.toString('hex');
+    return [
+        hex.slice(0, 8),
+        hex.slice(8, 12),
+        hex.slice(12, 16),
+        hex.slice(16, 20),
+        hex.slice(20)
+    ].join('-');
+}
+
 
 function logger(param: string, type?: string) {
+
     if (!config.logger)
         return
     const date = new Date(Date.now())
@@ -518,7 +532,7 @@ if (mode == "http") {
                                 if (proxyBandContents && proxyBandContents.length > 0)
                                     if (!config.deleteManual) {
                                         logger("Deleting all these shits")
-                                        console.log(proxyBandContents)
+                                        //console.log(proxyBandContents)
                                         await justForDelete.send(
                                             new DeleteObjectsCommand({
                                                 Bucket: bucketName,
@@ -673,10 +687,10 @@ if (mode == "http") {
                     get.serverPrivateKeyOld = get.key!.privateKey
                     get.serverPublicKeyOld = get.key!.publicKey
                     get.clientPublicKeyOld = get.clientPublicKey!
+                    get.oldSymmetricKey = get.symmetricKey!
                     get.hmacOld = get.hmac!
                     get.key = crypto.generateKeyPairSync('x25519')
                 }
-                get.oldSymmetricKey = get.symmetricKey!
                 get.serverPrivateKey = get.key!.privateKey
                 get.serverPublicKey = get.key!.publicKey
                 const serverPublicKeySend = Buffer.from(get.serverPublicKey.export({ format: 'jwk' }).x!, 'base64url')
@@ -737,13 +751,13 @@ if (mode == "http") {
                         logger("khar")
                     } else if (mode == "s3") {
                         if (config.minimalClient)
-                            await sclient.putObject(`pkey`, serverPublicKeySend as Uint8Array<ArrayBuffer>).catch((reason) => {
+                            await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>).catch((reason) => {
                                 logger(`Problem with pushing batch after informing ${reason}`, "error")
                             })
                         else
                             await s3.send(new PutObjectCommand({
                                 Bucket: bucketName,
-                                Key: `pkey`,
+                                Key: `pkey/${config.prefixes[i]}`,
                                 ACL: 'private',
                                 Body: serverPublicKeySend,
                             })).catch((reason) => {
@@ -830,6 +844,10 @@ if (mode == "http") {
 
     const prefixIndex = (p: string) => config.prefixes.indexOf(p)
     const secretFor = (p: string) => Buffer.from(config.hmacSHA256s[prefixIndex(p)]!, 'base64')
+    /*
+    Checking should be like this
+    Can we something without any collision? uuids can have collision,
+    */
     const callback = (payload: Uint8Array<ArrayBufferLike>, prefix: string) => {
         setImmediate(async () => {
             try {
@@ -837,7 +855,12 @@ if (mode == "http") {
                 // Its for inform this can be random
                 const extractIv = payload.subarray(0, 12)
                 const tag = payload.subarray(12, 28)
-                const encryptedChunk = payload.subarray(28)
+                const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 45)))
+                if (sockets.has(connectionID)) {
+                    logger("Already exists! dropping", "error")
+                    return
+                }
+                const encryptedChunk = payload.subarray(45)
                 logger("Subarjerk after")
                 let decipher: crypto.DecipherGCM
                 logger("waiting")
@@ -846,8 +869,8 @@ if (mode == "http") {
                 let bbad = false
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => {
                     logger("adwdada")
-                    console.log(mapOfKeys.get(prefix)!.clientPublicKey)
-                    console.log(mapOfKeys.get(prefix)!.serverPrivateKey)
+                    //console.log(mapOfKeys.get(prefix)!.clientPublicKey)
+                    //console.log(mapOfKeys.get(prefix)!.serverPrivateKey)
                     const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: mapOfKeys.get(prefix)!.clientPublicKey!, privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
                     }), secretFor(prefix), mapOfKeys.get(prefix)!.hmac!, 32))
@@ -875,8 +898,7 @@ if (mode == "http") {
                 const things = decryptedChunk1.toString('utf8').split(',')!
                 const dstaddr = things[0]!
                 const dstport = parseInt(things[1]!)
-                const connectionID = things[2]!
-                const atyp = things[3]!
+                const atyp = things[2]!
                 logger("HEY")
                 const ourPublicKey = crypto.createPublicKey({
                     key: { kty: 'OKP', crv: 'X25519', x: things[5]! }, // serverPublicKey
@@ -891,20 +913,20 @@ if (mode == "http") {
                 const serverIvQueue = new PQueue({ concurrency: 1 })
                 const dh: { dh: Buffer | boolean } = { dh: Buffer.from("") }
                 logger("HEY im logging")
-                logger(things[5]!)
                 logger(things[4]!)
+                logger(things[3]!)
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
                     if (ourPublicKey.equals(mapOfKeys.get(prefix)!.serverPublicKey!))
                         dh.dh = crypto.diffieHellman({
                             publicKey: crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: things[4]! }, // clientPublicKey
+                                key: { kty: 'OKP', crv: 'X25519', x: things[3]! }, // clientPublicKey
                                 format: 'jwk',
                             }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
                         })
                     else if (ourPublicKey.equals(mapOfKeys.get(prefix)!.serverPublicKeyOld!)) {
                         dh.dh = crypto.diffieHellman({
                             publicKey: crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: things[4]! }, // clientPublicKey
+                                key: { kty: 'OKP', crv: 'X25519', x: things[3]! }, // clientPublicKey
                                 format: 'jwk',
                             }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKeyOld!
                         })
