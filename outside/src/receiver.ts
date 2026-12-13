@@ -760,33 +760,33 @@ if (mode == "http") {
                     } else if (mode == "s3") {
                         let retryNow = false
                         try {
-                                if (config.minimalClient)
-                                    await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01]))
-                                else
-                                    await s3.send(new PutObjectCommand({
-                                        Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
-                                        ACL: 'private', Body: Buffer.from([0x01]),
-                                    }))
+                            if (config.minimalClient)
+                                await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01]))
+                            else
+                                await s3.send(new PutObjectCommand({
+                                    Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
+                                    ACL: 'private', Body: Buffer.from([0x01]),
+                                }))
 
-                                if (config.minimalClient) {
-                                    await Promise.all([
-                                        sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
-                                        sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
-                                    ])
-                                } else {
-                                    await Promise.all([
-                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
-                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
-                                    ])
-                                }
+                            if (config.minimalClient) {
+                                await Promise.all([
+                                    sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
+                                    sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
+                                ])
+                            } else {
+                                await Promise.all([
+                                    s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
+                                    s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
+                                ])
+                            }
 
-                                if (config.minimalClient)
-                                    await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>)
-                                else
-                                    await s3.send(new PutObjectCommand({
-                                        Bucket: bucketName, Key: `pkey/${config.prefixes[i]}`,
-                                        ACL: 'private', Body: serverPublicKeySend,
-                                    }))
+                            if (config.minimalClient)
+                                await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>)
+                            else
+                                await s3.send(new PutObjectCommand({
+                                    Bucket: bucketName, Key: `pkey/${config.prefixes[i]}`,
+                                    ACL: 'private', Body: serverPublicKeySend,
+                                }))
 
                             let clientHmacAndPub: Buffer | null = null
                             const waitStart = Date.now()
@@ -1318,11 +1318,11 @@ if (mode == "http") {
                         let pqueue = new PQueue({ concurrency: 1 })
                         let length = 0
                         appServer.on('data', (data: Buffer) => {
-                            logger("data arrived")
+                            //logger("data arrived")
+                            if (timeout)
+                                clearTimeout(timeout)
                             pqueue.add(() => {
                                 logger("We are in the queue")
-                                if (timeout)
-                                    clearTimeout(timeout)
                                 length += data.length
                                 buffass.push(data)
                                 pqueue.add(async () => {
@@ -1426,9 +1426,6 @@ if (mode == "http") {
     }
 
     let usedInforms: string[] = []
-    const performingQueues: PQueue<PriorityQueue, QueueAddOptions>[] = []
-    for (let index = 0; index < config.prefixes.length; index++)
-        performingQueues.push(new PQueue({ concurrency: config.concurrency }))
     const promisePool = new PQueue({ concurrency: 1000 })
     setImmediate(async () => {
         if (mode == "redis") {
@@ -1495,21 +1492,17 @@ if (mode == "http") {
                                 }))
                                 logger("Deleeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeted?")
                             })
-                            performingQueues[config.prefixes.indexOf(prefix)]!.add(async () => {
-                                await Promise.all(ls.entries().map(async ([key]) => {
-                                    try {
-                                        logger("OK HERE!" + key)
-                                        const daljerk = await sclient.getObject(key)
-                                        logger("OK so now this means we really have the shit out of it")
-                                        callback(new Uint8Array(await daljerk.arrayBuffer()), prefix)
-                                    } catch (e) {
-                                        logger("Bad batch " + e)
-                                    }
-                                })).catch((e) => {
-                                    logger("Problem in inner loop " + e, "error")
-                                })
-                            }).catch((e) => {
-                                logger("Problem in loop " + e, "error")
+                            await Promise.all(ls.entries().map(async ([key]) => {
+                                try {
+                                    logger("OK HERE!" + key)
+                                    const daljerk = await sclient.getObject(key)
+                                    logger("OK so now this means we really have the shit out of it")
+                                    callback(new Uint8Array(await daljerk.arrayBuffer()), prefix)
+                                } catch (e) {
+                                    logger("Bad batch " + e)
+                                }
+                            })).catch((e) => {
+                                logger("Problem in inner loop " + e, "error")
                             })
                             for (const [inform] of ls)
                                 usedInforms.push(inform)
@@ -1582,24 +1575,20 @@ if (mode == "http") {
                             })
 
                             try {
-                                performingQueues[config.prefixes.indexOf(prefix)]!.add(async () => {
-                                    logger("OOOOOOOOOOOOOOOK I WANNNNNNNNNNAAAAA DELETE " + containList.length)
-                                    await Promise.all(sagjerk.entries().map(async ([key]) => {
-                                        try {
-                                            logger("OK HERE! " + key)
-                                            const daljerk = await s32.send(new GetObjectCommand({
-                                                Bucket: bucketName, Key: key
-                                            }))
-                                            logger("OK so now this means we really have the shit out of it")
-                                            callback(await daljerk.Body!.transformToByteArray(), prefix)
-                                        } catch (e) {
-                                            logger("Bad batch " + e)
-                                        }
-                                    })).catch((e) => {
-                                        logger("Problem in inner loop " + e, "error")
-                                    })
-                                }).catch((e) => {
-                                    logger("Problem in loop " + e, "error")
+                                logger("OOOOOOOOOOOOOOOK I WANNNNNNNNNNAAAAA DELETE " + containList.length)
+                                await Promise.all(sagjerk.entries().map(async ([key]) => {
+                                    try {
+                                        logger("OK HERE! " + key)
+                                        const daljerk = await s32.send(new GetObjectCommand({
+                                            Bucket: bucketName, Key: key
+                                        }))
+                                        logger("OK so now this means we really have the shit out of it")
+                                        callback(await daljerk.Body!.transformToByteArray(), prefix)
+                                    } catch (e) {
+                                        logger("Bad batch " + e)
+                                    }
+                                })).catch((e) => {
+                                    logger("Problem in inner loop " + e, "error")
                                 })
                             } catch (e) {
                                 await new Promise(r => setTimeout(r, 500))
