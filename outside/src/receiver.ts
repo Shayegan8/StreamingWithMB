@@ -1321,53 +1321,52 @@ if (mode == "http") {
                             //logger("data arrived")
                             if (timeout)
                                 clearTimeout(timeout)
-                            pqueue.add(() => {
+                            appServer.pause()
+                            pqueue.add(async () => {
                                 logger("We are in the queue")
                                 length += data.length
                                 buffass.push(data)
-                                pqueue.add(async () => {
-                                    if (length > bandwidth.dumber) { // bigger than 2mb
-                                        let msg: Buffer<ArrayBuffer> | null
-                                        const concatious = Buffer.concat(buffass)
-                                        const preMsg = Buffer.alloc(10 + concatious.length)
-                                        const jerk = crypto.randomBytes(10)
-                                        const newVersion: Buffer = jerk
-                                        jerk.copy(preMsg, 0, 0, 10)
-                                        concatious.copy(preMsg, 10, 0)
-                                        msg = preMsg
-                                        let ivCopy: Buffer
-                                        await serverIvQueue.add(() => {
-                                            iv = makeIv12Byte(serverIv--)
-                                            ivCopy = iv
-                                        })
-                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
-                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                        const tag = cipher.getAuthTag()
-                                        if (mode != "s3") {
-                                            logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
-                                            await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                        } else {
-                                            try {
-                                                if (config.minimalClient) {
-                                                    await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                                } else {
-                                                    await s3.send(new PutObjectCommand({
-                                                        Bucket: bucketName,
-                                                        Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
-                                                        ACL: 'private',
-                                                        Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
-                                                    }))
-                                                }
-                                            } catch (reason) {
-                                                logger(`Problem with pushing appserver batch ${reason}`, "error")
+                                if (length > bandwidth.dumber) { // bigger than 2mb
+                                    let msg: Buffer<ArrayBuffer> | null
+                                    const concatious = Buffer.concat(buffass)
+                                    const preMsg = Buffer.alloc(10 + concatious.length)
+                                    const jerk = crypto.randomBytes(10)
+                                    const newVersion: Buffer = jerk
+                                    jerk.copy(preMsg, 0, 0, 10)
+                                    concatious.copy(preMsg, 10, 0)
+                                    msg = preMsg
+                                    let ivCopy: Buffer
+                                    await serverIvQueue.add(() => {
+                                        iv = makeIv12Byte(serverIv--)
+                                        ivCopy = iv
+                                    })
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
+                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                    const tag = cipher.getAuthTag()
+                                    if (mode != "s3") {
+                                        logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
+                                        await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                    } else {
+                                        try {
+                                            if (config.minimalClient) {
+                                                await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                            } else {
+                                                await s3.send(new PutObjectCommand({
+                                                    Bucket: bucketName,
+                                                    Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
+                                                    ACL: 'private',
+                                                    Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
+                                                }))
                                             }
+                                        } catch (reason) {
+                                            logger(`Problem with pushing appserver batch ${reason}`, "error")
                                         }
-                                        outSeq = newVersion!.toString('hex')
-                                        logger("And it passed?")
-                                        buffass = []
-                                        length = 0
                                     }
-                                })
+                                    outSeq = newVersion!.toString('hex')
+                                    logger("And it passed?")
+                                    buffass = []
+                                    length = 0
+                                }
                                 timeout = setTimeout(() => {
                                     if (!length)
                                         return
@@ -1414,7 +1413,7 @@ if (mode == "http") {
                                         length = 0
                                     })
                                 }, 100)
-                            })
+                            }).finally(() => appServer.resume())
                         })
                     } else
                         mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.write(realMsg!)
