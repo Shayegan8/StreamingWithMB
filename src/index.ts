@@ -407,7 +407,7 @@ setImmediate(async () => {
                     const handshakeAnswer = (await conn1.brpopBuffer(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`, 0))?.[1]!
                     if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer)) {
                         logger("Returning")
-                        return
+                        continue
                     }
                     const secondRandomBuffer = crypto.randomBytes(16)
                     await conn1.lpush(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw]))
@@ -415,7 +415,7 @@ setImmediate(async () => {
                     const handshakeAnswer2 = (await conn1.brpopBuffer(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`, 0))?.[1]!
                     if (!crypto.timingSafeEqual(secondHmacOfRandomBuffer, handshakeAnswer2.subarray(0, 32))) {
                         logger("Returning")
-                        return
+                        continue
                     }
                     await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
                         key: { kty: 'OKP', crv: 'X25519', x: handshakeAnswer2.subarray(32).toString('base64url') },
