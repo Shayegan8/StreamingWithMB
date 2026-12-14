@@ -787,13 +787,18 @@ if (mode == "http") {
                 const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 44)))
                 await keyReady(mapOfKeys.get(prefix))
 
-                mapOfKeys.get(prefix)!.seenInformsQueue!.add(() => {
+                let baddi = false
+                await mapOfKeys.get(prefix)!.seenInformsQueue!.add(() => {
                     if (mapOfKeys.get(prefix)!.seenInforms!.has(connectionID)) {
                         logger(`this ${connectionID} id already been made in this prefix, probably an attack attempt`, "error")
-                        return
-                    }
-                    mapOfKeys.get(prefix)!.seenInforms!.set(connectionID, {})
+                        baddi = true
+                    } else
+                        mapOfKeys.get(prefix)!.seenInforms!.set(connectionID, {})
                 })
+                if (baddi) {
+                    logger(`${connectionID} is already consumed, this might be an attack attempt`, "error")
+                    return
+                }
                 const encryptedChunk = payload.subarray(44)
                 let decipher: crypto.DecipherGCM
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv))
