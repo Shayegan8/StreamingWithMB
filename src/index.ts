@@ -665,6 +665,7 @@ const server = net.createServer((socket) => {
                             pqueue.add(() => {
                                 buff.push(data)
                             })
+                            socket.pause()
                             timejerk = setTimeout(async () => {
                                 await keysReadyP
                                 pqueue.add(async () => {
@@ -745,7 +746,7 @@ const server = net.createServer((socket) => {
                                             buff = []
                                         })
                                     }
-                                })
+                                }).finally(() => socket.resume())
                             }, 100)
                         })
                         let connectionID = crypto.randomUUID()
