@@ -372,7 +372,7 @@ if (mode == "http") {
         secretKey: config.secretKey
     })
 
-    const justForDelete = new S3Client({
+    const makeS3 = () => new S3Client({
         region: config.zone,
         endpoint: config.endpointUrl,
         credentials: {
@@ -394,49 +394,10 @@ if (mode == "http") {
         forcePathStyle: config.pathstyle
     })
 
-    const s3 = new S3Client({
-        region: config.zone,
-        endpoint: config.endpointUrl,
-        credentials: {
-            accessKeyId: config.accessKey,
-            secretAccessKey: config.secretKey,
-        },
-        requestHandler: {
-            httpsAgent: new https.Agent({
-                keepAlive: true,
-                keepAliveMsecs: 30_000,
-                timeout: 60_000,
-                maxSockets: config.concurrency
-            }),
-            connectionTimeout: 60_000,
-            socketTimeout: 60_000
-        },
-        retryMode: 'adaptive',
-        maxAttempts: 8,
-        forcePathStyle: config.pathstyle
-    })
+    const justForDelete = makeS3()
+    const s3 = makeS3()
+    const s32 = makeS3()
 
-    const s32 = new S3Client({
-        region: config.zone,
-        endpoint: config.endpointUrl,
-        credentials: {
-            accessKeyId: config.accessKey,
-            secretAccessKey: config.secretKey,
-        },
-        requestHandler: {
-            httpsAgent: new https.Agent({
-                keepAlive: true,
-                keepAliveMsecs: 30_000,
-                maxSockets: config.concurrency,
-                timeout: 60_000,
-            }),
-            connectionTimeout: 60_000,
-            socketTimeout: 60_000
-        },
-        retryMode: 'adaptive',
-        maxAttempts: 8,
-        forcePathStyle: config.pathstyle
-    })
 
     if (config.delete && mode == "s3") {
         const pq = new PQueue({ concurrency: 1 })
@@ -449,11 +410,10 @@ if (mode == "http") {
                             const ls2 = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/informs/` }), (entry) => entry.key)
                             await Promise.all(ls2.map(async (k) => await sclient.deleteObject(k)))
                             logger("hmm")
-                            if (!ls.length) {
-                                logger(`Nothing to delete`, "info")
+                            if (!ls.length)
                                 return
-                            } else
-                                logger(`Letsadw collect some garbage`, "info")
+                            else
+                                logger(`Collecting garbage`, "info")
                             await Promise.all(ls.map(async key1 => {
                                 const lsAppServer = await Array.fromAsync(sclient.listObjects({ prefix: `${key}/appserver,${key1}/` }), (entry) => entry.key.split('/')![2]!)
                                 await Promise.all(lsAppServer.map(async appServerSeq =>
@@ -466,7 +426,6 @@ if (mode == "http") {
                                     await sclient.deleteObject(`${key}/proxyband,${key1}/${proxyBandSeq}`)))
                                 await sclient.deleteObject(`${key}/dead/${key1}`)
                             }))
-
                         }))
                     } else {
                         await Promise.all(config.prefixes.map(async (key) => {
@@ -474,12 +433,10 @@ if (mode == "http") {
                                 Bucket: bucketName,
                                 Prefix: `${key}/dead/`,
                             }))
-                            if (!ls.Contents?.length) {
-                                logger(`Nothing to delete`, "info")
+                            if (!ls.Contents?.length)
                                 return
-                            } else {
-                                logger("Lets delete", "info")
-                            }
+                            else
+                                logger("Collecting garbage", "info")
                             const ls2 = await justForDelete.send(new ListObjectsV2Command({
                                 Bucket: bucketName,
                                 Prefix: `${key}/informs/`,
@@ -503,12 +460,12 @@ if (mode == "http") {
                                                 Key: key.Key
                                             }))
                                         }))
+                                logger(`Deleted ${ls2.Contents?.length} inform objects`, "info")
                             } catch (e) {
                                 logger("Failed to delete with DeleteObjectsCommand", "info")
                                 logger(e as any)
                             }
                             await Promise.all(ls.Contents.map((async (_objectUUID) => {
-                                logger(`In promise ${_objectUUID.Key} and apps`)
                                 const deadUUID = _objectUUID.Key?.split('/')![2]!
                                 const lsAppServer = await justForDelete.send(new ListObjectsV2Command({
                                     Bucket: bucketName,
@@ -527,11 +484,8 @@ if (mode == "http") {
                                 const proxyContents = lsProxy.Contents?.map(key => ({ Key: key.Key! }))
                                 const proxyBandContents = lsProxyBand.Contents?.map(key => ({ Key: key.Key! }))
                                 try {
-                                    logger(`heeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeey ${proxyBandContents?.length}, ${proxyBandContents}`)
                                     if (proxyBandContents && proxyBandContents.length > 0)
                                         if (!config.deleteManual) {
-                                            logger("Deleting all these shits")
-                                            //console.log(proxyBandContents)
                                             await justForDelete.send(
                                                 new DeleteObjectsCommand({
                                                     Bucket: bucketName,
@@ -540,7 +494,6 @@ if (mode == "http") {
                                                     },
                                                 })
                                             )
-                                            logger("Delete done")
                                         }
                                         else
                                             await Promise.all(proxyBandContents.map(async (key) => {
@@ -549,7 +502,6 @@ if (mode == "http") {
                                                     Key: key.Key
                                                 }))
                                             }))
-                                    logger(`app ${appServerContents?.length} ${appServerContents}`)
                                     if (appServerContents && appServerContents.length > 0)
                                         if (!config.deleteManual)
                                             await justForDelete.send(
@@ -567,7 +519,6 @@ if (mode == "http") {
                                                     Key: key.Key
                                                 }))
                                             }))
-                                    logger(`proxy ${proxyContents?.length} ${proxyContents}`)
                                     if (proxyContents && proxyContents.length > 0)
                                         if (!config.deleteManual)
                                             await justForDelete.send(
@@ -589,7 +540,7 @@ if (mode == "http") {
                                         Bucket: bucketName,
                                         Key: _objectUUID.Key
                                     }))
-
+                                    logger(`Deleted ${(proxyContents?.length ?? 0) + (appServerContents?.length ?? 0) + (proxyBandContents?.length ?? 0) + 1} objects after deleting informs`, "info")
                                 } catch (e) {
                                     logger("Failed to delete with DeleteObjectsCommand", "info")
                                     logger(e as any)
@@ -598,7 +549,7 @@ if (mode == "http") {
                         }))
                     }
                 } catch (e) {
-                    logger(`failed to delete ${e}`, "error")
+                    logger(`Loop deletion error ${e}`, "error")
                 }
             })
         }, 2000)
@@ -606,25 +557,36 @@ if (mode == "http") {
 
     const bucketName = config.bucket
 
-    let conn: Redis | null
-    if (mode == 'redis') {
-        if (config.tls == "")
-            conn = new Redis(config.connstring, {
-                maxRetriesPerRequest: null,
-                keepAlive: 10000
-            })
-        else
-            conn = new Redis(config.connstring, {
-                maxRetriesPerRequest: null,
-                keepAlive: 10000,
-                tls: { servername: config.tls }
-            })
-    }
-    if (mode != "s3" && config.pingAllT)
-        try {
-            await conn!.ping()
-        } catch (e) {
+    const getObj = async (k: string) => {
+        if (config.minimalClient) {
+            const data = await sclient.getObject(k)
+            return Buffer.from(await data.arrayBuffer())
+        } else {
+            const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: k }))
+            return Buffer.from(await data.Body!.transformToByteArray())
         }
+    }
+    const putObj = async (k: string, body: any) => {
+        if (config.minimalClient) await sclient.putObject(k, body)
+        else await s3.send(new PutObjectCommand({ Bucket: bucketName, Key: k, ACL: 'private', Body: body }))
+    }
+    const delObj = async (k: string) => {
+        if (config.minimalClient) await sclient.deleteObject(k)
+        else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: k }))
+    }
+
+    const makeRedis = () => config.tls == "" ? new Redis(config.connstring, {
+        maxRetriesPerRequest: null,
+        keepAlive: 10000
+    }) : new Redis(config.connstring, {
+        maxRetriesPerRequest: null,
+        keepAlive: 10000,
+        tls: { servername: config.tls }
+    })
+
+    let conn: Redis
+    if (mode == 'redis')
+        conn = makeRedis()
 
     function keyReady(s: any): Promise<void> {
         if (s.ready) return Promise.resolve()
@@ -637,14 +599,6 @@ if (mode == "http") {
     function resetKeyReady(s: any): void {
         s.ready = false
     }
-
-    // The use of pkey and privkey should be atomic? well that might suck? well sockets list is sync too
-    // So it dosent suck, so I consider the usage of privKey and pKey atomic and there shouldnt be any issue 
-    /*
-        We should have a listener that should reset every 5minute
-        in this listener we should accept all clients safely with hmac verification
-        each client has its own hmac sha256
-    */
 
     const mapOfKeys: Map<string, {
         key?: crypto.KeyPairExportResult<{}>,
@@ -670,26 +624,6 @@ if (mode == "http") {
             seenInforms: new Map<string, any>(),
             symmetricKeyQueue: new PQueue({ concurrency: 1 })
         })
-
-    const getObj = async (k: string) => {
-        if (config.minimalClient) {
-            const data = await sclient.getObject(k)
-            return Buffer.from(await data.arrayBuffer())
-        } else {
-            const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: k }))
-            return Buffer.from(await data.Body!.transformToByteArray())
-        }
-    }
-    const putObj = async (k: string, body: Buffer) => {
-        if (config.minimalClient) await sclient.putObject(k, Buffer.from(body))
-        else await s3.send(new PutObjectCommand({ Bucket: bucketName, Key: k, ACL: 'private', Body: body }))
-    }
-    const delObj = async (k: string) => {
-        try {
-            if (config.minimalClient) await sclient.deleteObject(k)
-            else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: k }))
-        } catch { }
-    }
 
     for (let i = 0; i < config.prefixes.length; i++) {
         setImmediate(async () => {
@@ -831,34 +765,14 @@ if (mode == "http") {
         let delay = 10
         for (let i = 0; i < 200; i++) {
             try {
-                logger("Again here")
                 if (ctl.signal.aborted) {
-                    logger("Freeing memory")
                     if (mapOfKeys.get(key)?.sockets?.has(connectionID))
                         mapOfKeys.get(key)?.sockets?.delete(connectionID)
-                    if (config.minimalClient)
-                        sclient.putObject(`${prefix}/dead/${connectionID}`, "0")
-                    else
-                        s3.send(new PutObjectCommand({
-                            Bucket: bucketName,
-                            Key: `${prefix}/dead/${connectionID}`,
-                            ACL: 'private',
-                            Body: "0",
-                        }))
+                    await putObj(`${prefix}/dead/${connectionID}`, "0")
                     return undefined
                 }
-                logger("he?")
-                let bod: Buffer
-                if (config.minimalClient) {
-                    const data = await sclient.getObject(`${key}`)
-                    bod = Buffer.from(new Uint8Array(await data.arrayBuffer()))
-                } else {
-                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `${key}` }))
-                    bod = Buffer.from(await data.Body!.transformToByteArray())
-                }
-                return bod
+                return await getObj(key)
             } catch (e) {
-                logger("waiting shit")
                 await new Promise(r => setTimeout(r, delay))
                 delay = Math.min(delay ** 2, 500)
             }
@@ -870,19 +784,15 @@ if (mode == "http") {
     const callback = (payload: Uint8Array<ArrayBufferLike>, prefix: string) => {
         setImmediate(async () => {
             try {
-                logger("Subarjerk")
-                // Its for inform this can be random
                 const extractIv = payload.subarray(0, 12)
                 const tag = payload.subarray(12, 28)
                 const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 44)))
-                logger(`connectionID: ${connectionID}`)
                 await keyReady(mapOfKeys.get(prefix))
                 if (mapOfKeys.get(prefix)!.seenInforms!.has(connectionID)) {
-                    logger("Already exists! dropping", "error")
+                    logger(`this ${connectionID} id already been made in this prefix, probably an attack attempt`, "error")
                     return
                 }
                 const encryptedChunk = payload.subarray(44)
-                logger("Subarjerk after")
                 let decipher: crypto.DecipherGCM
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv))
                 decipher!.setAuthTag(tag)
@@ -902,7 +812,7 @@ if (mode == "http") {
                 const serverIvQueue = new PQueue({ concurrency: 1 })
                 const dh = crypto.diffieHellman({
                     publicKey: crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: things[3]! }, // clientPublicKey
+                        key: { kty: 'OKP', crv: 'X25519', x: things[3]! },
                         format: 'jwk',
                     }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
                 })
@@ -910,36 +820,13 @@ if (mode == "http") {
                 const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `normal${connectionID}`, 32))
                 const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `ack${connectionID}`, 32))
 
-                let blconn1: Redis | null
-                if (mode != "s3") {
-                    if (config.tls == "")
-                        blconn1 = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000
-                        })
-                    else
-                        blconn1 = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000,
-                            tls: { servername: config.tls }
-                        })
+                let blconn1: Redis
+                if (mode == "redis")
+                    blconn1 = makeRedis()
 
-                }
                 let ackconn: Redis | null
-                if (mode != "s3") {
-                    if (config.tls == "")
-                        ackconn = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000
-                        })
-                    else
-                        ackconn = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000,
-                            tls: { servername: config.tls }
-                        })
-
-                }
+                if (mode == "redis")
+                    ackconn = makeRedis()
 
                 if (mode == "redis" && config.pingAllT)
                     try {
@@ -972,10 +859,10 @@ if (mode == "http") {
                     if (mode == "redis") {
                         buffered = (await ackconn!.brpopBuffer(`${prefix}/ack,${connectionID}`, 0))?.[1]
                         if (!buffered) {
-                            logger("Buffered issue")
+                            logger(`We recaived a null buffer for bandwidth request in ${connectionID}:${dstaddr}:${dstport}? this might be an attack attempt`, "error")
                             return
                         }
-                        const extractIvACK = buffered!.subarray(0, 12) // We except clientIv start from 0
+                        const extractIvACK = buffered!.subarray(0, 12)
                         let bad = false
                         await clientAIvQueue.add(() => {
                             if (makeIv12Byte(clientAIv).equals(extractIvACK))
@@ -984,7 +871,7 @@ if (mode == "http") {
                                 bad = true
                         })
                         if (bad) {
-                            logger("We are under attack, ack iv dosent seem be good", "error")
+                            logger(`Iv dosen't seem to be good for ${connectionID}:${dstaddr}:${dstport}, this might be an attack attempt`, "error")
                             return
                         }
                         const tagACK = buffered!.subarray(12, 28)
@@ -999,17 +886,8 @@ if (mode == "http") {
                     setImmediate(async () => {
                         while (!(aborti.signal.aborted)) {
                             try {
-                                logger("Err?")
-                                let bod: Buffer
-                                if (config.minimalClient) {
-                                    const data = await sclient.getObject(`${prefix}/proxyband,${connectionID}/${inSeq}`)
-                                    bod = Buffer.from(await data.arrayBuffer())
-                                } else {
-                                    const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `${prefix}/proxyband,${connectionID}/${inSeq}` }))
-                                    bod = Buffer.from(await data.Body!.transformToByteArray())
-                                }
+                                const bod = await getObj(`${prefix}/proxyband,${connectionID}/${inSeq}`)
                                 bandwidth.dumber = parseInt(bod.toString())
-                                logger("No Err?")
                                 await new Promise((resolve) => setTimeout(resolve, 1000))
                             } catch (e) {
                                 await new Promise((resolve) => setTimeout(resolve, 1000))
@@ -1020,9 +898,7 @@ if (mode == "http") {
 
                 let inSeq = "0"
                 let outSeq = "0"
-                logger("This aborti")
                 const aborti = new AbortController()
-                logger("Again this aborti")
                 while (mode == "s3" ? !(aborti.signal.aborted) : true) {
                     let request: Buffer | undefined
                     if (mode != "s3") {
@@ -1031,9 +907,7 @@ if (mode == "http") {
                         logger(`${prefix}/proxy,${connectionID}/${inSeq}`)
                         request = await popperBuffer2(`${prefix}/proxy,${connectionID}/${inSeq}`, prefix, connectionID, aborti)
                     }
-                    logger("IS this because of that proxy, shit?")
                     if (!request) {
-                        logger("Request issue")
                         mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.end()
                         mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                         mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
@@ -1047,18 +921,16 @@ if (mode == "http") {
                         aborti.abort()
                         break
                     }
-                    logger("After match, the version being used " + inSeq)
                     const extractIv = request!.subarray(0, 12)
                     let bad = false
                     await clientIvQueue.add(() => {
-                        logger(`makeIv: ${makeIv12Byte(clientIv).toString('hex')}\nextractIv: ${extractIv.toString('hex')}`)
                         if (makeIv12Byte(clientIv).equals(extractIv))
                             clientIv += 1n
                         else
                             bad = true
                     })
                     if (bad) {
-                        logger("We are under attack, iv dosent seem be good", "error")
+                        logger(`Iv in our popperBuffer loop dosen't seem good within ${connectionID}:${dstaddr}:${dstport}, this might be an attack attempt`, "error")
                         return
                     }
                     const tag = request!.subarray(12, 28)
@@ -1066,9 +938,8 @@ if (mode == "http") {
                     const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey1, extractIv)
                     decipher.setAuthTag(tag)
                     const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-                    logger("The version now we want after " + inSeq)
                     if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
-                        logger("Freeing memory from client")
+                        logger(`Freeing memory from client request in ${connectionID}:${dstaddr}:${dstport}`, "info")
                         mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.end()
                         mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                         mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
@@ -1102,28 +973,15 @@ if (mode == "http") {
                             const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
                             const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                             const tag = cipher.getAuthTag()
-                            if (mode != "s3") {
-                                logger("This shit")
+                            if (mode != "s3")
                                 await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                logger("Got fucking done")
-                            } else {
-                                logger("Ok before of this portion!")
+                            else
                                 try {
-                                    if (config.minimalClient) {
-                                        await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                    } else {
-                                        await s3.send(new PutObjectCommand({
-                                            Bucket: bucketName,
-                                            Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
-                                            ACL: 'private',
-                                            Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
-                                        }))
-                                    }
-                                    logger("The version is now " + outSeq)
+                                    await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                 } catch (reason) {
-                                    logger(`Problem with pushing appserver end ${reason}`, "error")
+                                    logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
                                 }
-                            }
+
                             if (mode == "redis") {
                                 clearInterval(interv!)
                                 clearInterval(pinger!)
@@ -1134,10 +992,9 @@ if (mode == "http") {
                             mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             break
                         }
-                        logger('Hexi serverIv: ' + makeIv12Byte(serverIv).toString('hex'))
                         const appServer = net.createConnection(dstport, fastestWorkingIP)
                         appServer.on('end', () => {
-                            logger("Server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaborti")
+                            logger(`FIN packet thrown error for ${connectionID}:${dstaddr}:${dstport}`, "info")
                             aborti.abort()
                             if (mode == "redis") {
                                 clearInterval(interv!)
@@ -1150,6 +1007,7 @@ if (mode == "http") {
                         })
                         appServer.setTimeout(60000)
                         appServer.on('timeout', () => {
+                            logger(`Timeout Occurred for ${connectionID}:${dstaddr}:${dstport}`, "info")
                             aborti.abort()
                             if (mode == "redis") {
                                 clearInterval(interv!)
@@ -1198,15 +1056,13 @@ if (mode == "http") {
                         let pqueue = new PQueue({ concurrency: 1 })
                         let length = 0
                         appServer.on('data', (data: Buffer) => {
-                            //logger("data arrived")
                             if (timeout)
                                 clearTimeout(timeout)
                             appServer.pause()
                             pqueue.add(async () => {
-                                logger("We are in the queue")
                                 length += data.length
                                 buffass.push(data)
-                                if (length > bandwidth.dumber) { // bigger than 2mb
+                                if (length > bandwidth.dumber) {
                                     let msg: Buffer<ArrayBuffer> | null
                                     const concatious = Buffer.concat(buffass)
                                     const preMsg = Buffer.alloc(10 + concatious.length)
@@ -1223,27 +1079,16 @@ if (mode == "http") {
                                     const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
                                     const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                     const tag = cipher.getAuthTag()
-                                    if (mode != "s3") {
-                                        logger("YOU MEAN IM PUSHING TO THIS ASSHOLE????")
+                                    if (mode != "s3")
                                         await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                    } else {
+                                    else
                                         try {
-                                            if (config.minimalClient) {
-                                                await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                            } else {
-                                                await s3.send(new PutObjectCommand({
-                                                    Bucket: bucketName,
-                                                    Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
-                                                    ACL: 'private',
-                                                    Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
-                                                }))
-                                            }
+                                            await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                         } catch (reason) {
-                                            logger(`Problem with pushing appserver batch ${reason}`, "error")
+                                            logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
                                         }
-                                    }
+
                                     outSeq = newVersion!.toString('hex')
-                                    logger("And it passed?")
                                     buffass = []
                                     length = 0
                                 }
@@ -1267,27 +1112,14 @@ if (mode == "http") {
                                         const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
                                         const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
                                         const tag = cipher.getAuthTag()
-                                        if (mode != "s3") {
-                                            logger("YOU MEAN IM PUSHING TO THIS ASSHOLE?")
+                                        if (mode != "s3")
                                             await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                        } else {
-                                            logger("Sending appserver chunk in timeout")
+                                        else
                                             try {
-                                                if (config.minimalClient) {
-                                                    await sclient.putObject(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                                } else {
-                                                    await s3.send(new PutObjectCommand({
-                                                        Bucket: bucketName,
-                                                        Key: `${prefix}/appserver,${connectionID}/${outSeq}`,
-                                                        ACL: 'private',
-                                                        Body: Buffer.concat([ivCopy!, tag, encryptedMsg]),
-                                                    }))
-                                                }
+                                                await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
                                             } catch (reason) {
-                                                logger(`Problem with pushing appserver batch ${reason}`, "error")
+                                                logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
                                             }
-                                            logger("It passed so means the fucking version is now this " + outSeq)
-                                        }
                                         outSeq = newVersion!.toString('hex')
                                         buffass = []
                                         length = 0
@@ -1307,22 +1139,10 @@ if (mode == "http") {
     let usedInforms: string[] = []
     const promisePool = new PQueue({ concurrency: 1000 })
     setImmediate(async () => {
-        if (mode == "redis") {
-            for (let i = 0; i < config.prefixes.length; i++) {
+        await Promise.all(config.prefixes.map(async (prefix) => {
+            if (mode == "redis") {
                 setImmediate(async () => {
-                    let blconn: Redis | null
-                    if (config.tls == "")
-                        blconn = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000
-                        })
-                    else
-                        blconn = new Redis(config.connstring, {
-                            maxRetriesPerRequest: null,
-                            keepAlive: 10000,
-                            tls: { servername: config.tls }
-                        })
-
+                    const blconn = makeRedis()
                     if (config.pingAllT)
                         setInterval(async () => {
                             try {
@@ -1332,20 +1152,16 @@ if (mode == "http") {
                         }, 10000)
                     try {
                         while (true) {
-                            logger(`SOMEHOW? inform${config.prefixes[i]}`)
-                            const payload = await blconn.brpopBuffer(`inform${config.prefixes[i]}`, 0)
-                            logger("After sex?")
-                            callback(payload?.[1]!, config.prefixes[i]!)
+                            const payload = await blconn.brpopBuffer(`inform${prefix}`, 0)
+                            logger(`inform${prefix}-${bufferToUuid(payload?.[1]!.subarray(28, 44)!)}`, "info")
+                            callback(payload?.[1]!, prefix)
                         }
                     } catch (e) {
                         await new Promise(r => setTimeout(r, 500))
-                        logger("Bad shit redis " + e, "error")
+                        logger(`In our inform buffer wasn't ok or there's a connectivity issue => \n` + e as any, "error")
                     }
                 })
-            }
-        } else {
-            logger("I reach there")
-            await Promise.all(config.prefixes.map(async (prefix) => {
+            } else {
                 while (true) {
                     try {
                         if (config.minimalClient) {
@@ -1365,29 +1181,24 @@ if (mode == "http") {
                                 }
                             }
                             promisePool.add(async () => {
-                                logger("Deleting someshitaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
                                 await Promise.all(containList.map(async (key) => {
                                     await sclient.deleteObject(key)
                                 }))
-                                logger("Deleeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeted?")
                             })
                             await Promise.all(ls.entries().map(async ([key]) => {
                                 try {
-                                    logger("OK HERE!" + key)
                                     const daljerk = await sclient.getObject(key)
-                                    logger("OK so now this means we really have the shit out of it")
                                     callback(new Uint8Array(await daljerk.arrayBuffer()), prefix)
                                 } catch (e) {
-                                    logger("Bad batch " + e)
+                                    logger("Bad batch => \n" + e as any, "error")
                                 }
                             })).catch((e) => {
                                 logger("Problem in inner loop " + e, "error")
                             })
                             for (const [inform] of ls)
                                 usedInforms.push(inform)
-
                             if (usedInforms.length >= 10000) {
-                                logger("Im deeeeeeeeeeeeeeeeeeeeeeeleeeeeeeeeeeeeetinggggggggggggggggg")
+                                logger("Refreshing usedInforms collection", "info")
                                 usedInforms = []
                             }
 
@@ -1412,7 +1223,6 @@ if (mode == "http") {
                                 }
                             }
                             promisePool.add(async () => {
-                                logger("OOOOOOOOOOOOOOOK I WANNNNNNNNNNAAAAA DELETE " + containList.length)
                                 if (!config.deleteManual) {
                                     try {
                                         await justForDelete.send(
@@ -1433,8 +1243,7 @@ if (mode == "http") {
                                                 }))
                                             }))
                                         } catch (e) {
-                                            logger("Ok this failed too? why?")
-                                            logger(e as any)
+                                            logger(e as any, "error")
                                         }
                                     }
                                 } else {
@@ -1446,49 +1255,46 @@ if (mode == "http") {
                                             }))
                                         }))
                                     } catch (e) {
-                                        logger("Ok this failed too? why?")
-                                        logger(e as any)
+                                        logger(e as any, "error")
                                     }
                                 }
-                                logger("FINIIIIIIIIIISHED?")
                             })
 
                             try {
-                                logger("OOOOOOOOOOOOOOOK I WANNNNNNNNNNAAAAA DELETE " + containList.length)
                                 await Promise.all(sagjerk.entries().map(async ([key]) => {
                                     try {
-                                        logger("OK HERE! " + key)
                                         const daljerk = await s32.send(new GetObjectCommand({
                                             Bucket: bucketName, Key: key
                                         }))
-                                        logger("OK so now this means we really have the shit out of it")
+                                        const payload = Buffer.from(await daljerk.Body!.transformToByteArray())
+                                        logger(`inform${prefix}-${bufferToUuid(payload!.subarray(28, 44)!)}`, "info")
                                         callback(await daljerk.Body!.transformToByteArray(), prefix)
                                     } catch (e) {
-                                        logger("Bad batch " + e)
+                                        logger("Bad batch => \n" + e as any, "error")
                                     }
                                 })).catch((e) => {
-                                    logger("Problem in inner loop " + e, "error")
+                                    logger("Problem in inner loop =>" + e as any, "error")
                                 })
                             } catch (e) {
                                 await new Promise(r => setTimeout(r, 500))
-                                logger("Bad delete " + e)
+                                logger("Bad delete =>" + e as any, "error")
                             }
 
                             for (const [inform] of sagjerk)
                                 usedInforms.push(inform)
 
                             if (usedInforms.length >= 10000) {
-                                logger("Im deeeeeeeeeeeeeeeeeeeeeeeleeeeeeeeeeeeeetinggggggggggggggggg")
+                                logger("Refreshing usedInforms collection", "info")
                                 usedInforms = []
                             }
                         }
                     } catch (e) {
                         await new Promise(r => setTimeout(r, 500))
-                        logger("Bad shit s3 " + e, "error")
+                        logger(e as any, "error")
                     }
                 }
-            }))
-        }
+            }
+        }))
     })
 
     if (mode != "s3" && config.pingAllT)
@@ -1509,7 +1315,7 @@ if (mode == "http") {
         if (mode == "http")
             return
         if (conn) {
-            logger("Flushing all")
+            logger("Flushing all", "db")
             await conn.flushdb()
         }
         logger("Goodbye", "info")
