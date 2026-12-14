@@ -408,7 +408,7 @@ setImmediate(async () => {
                     await conn1.lpush(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw, makeServerBufferHmac]))
                     const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
                     const handshakeAnswer2 = (await conn1.brpopBuffer(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`, 0))?.[1]!
-                    if (!handshakeAnswer || handshakeAnswer2.length !== 64) {
+                    if (!handshakeAnswer2 || handshakeAnswer2.length !== 64) {
                         logger("Bad/missing pkeyHandshake2/uid payload (want 64 bytes), got " + handshakeAnswer?.length, "error")
                         continue
                     }
@@ -440,7 +440,7 @@ setImmediate(async () => {
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 handshakeAnswer = await getObj(`pkeyHandshake/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer.length == 48)
+                                if (handshakeAnswer.length != 48)
                                     break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
@@ -464,7 +464,7 @@ setImmediate(async () => {
                         while (Date.now() - wait3 < 60000) {
                             try {
                                 handshakeAnswer2 = await getObj(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer2.length == 64)
+                                if (handshakeAnswer2.length != 64)
                                     break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
