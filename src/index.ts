@@ -440,7 +440,7 @@ setImmediate(async () => {
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 handshakeAnswer = await getObj(`pkeyHandshake/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer.length != 48)
+                                if (handshakeAnswer.length !== 48)
                                     break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
@@ -464,7 +464,7 @@ setImmediate(async () => {
                         while (Date.now() - wait3 < 60000) {
                             try {
                                 handshakeAnswer2 = await getObj(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer2.length != 64)
+                                if (handshakeAnswer2.length !== 64)
                                     break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
