@@ -387,32 +387,31 @@ setImmediate(async () => {
             const key = crypto.generateKeyPairSync('x25519')
             const clientPubRaw = Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')
             if (mode == "redis") {
-                let conn1: Redis
-                if (config.tls == "")
-                    conn1 = new Redis(config.connstring, {
-                        maxRetriesPerRequest: null,
-                        keepAlive: 10000
-                    })
-                else
-                    conn1 = new Redis(config.connstring, {
-                        maxRetriesPerRequest: null,
-                        keepAlive: 10000,
-                        tls: { servername: config.tls }
-                    })
+                const conn1 = makeRedis()
                 try {
                     const uid = crypto.randomBytes(16)
                     const randomBuffer = crypto.randomBytes(16)
                     const hmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(randomBuffer).digest()
                     await conn1.lpush(`pkeyHandshake/${config.prefix}`, Buffer.concat([uid, randomBuffer]))
                     const handshakeAnswer = (await conn1.brpopBuffer(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`, 0))?.[1]!
-                    if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer)) {
+                    if (!handshakeAnswer || handshakeAnswer.length !== 48) {
+                        logger("Bad/missing pkeyHandshake2 payload (want 48 bytes), got " + handshakeAnswer?.length, "error")
+                        continue
+                    }
+
+                    if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer.subarray(16))) {
                         logger("Returning")
                         continue
                     }
+                    const makeServerBufferHmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(handshakeAnswer.subarray(0, 16)).digest()
                     const secondRandomBuffer = crypto.randomBytes(16)
-                    await conn1.lpush(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw]))
+                    await conn1.lpush(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw, makeServerBufferHmac]))
                     const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
                     const handshakeAnswer2 = (await conn1.brpopBuffer(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`, 0))?.[1]!
+                    if (!handshakeAnswer || handshakeAnswer2.length !== 64) {
+                        logger("Bad/missing pkeyHandshake2/uid payload (want 64 bytes), got " + handshakeAnswer?.length, "error")
+                        continue
+                    }
                     if (!crypto.timingSafeEqual(secondHmacOfRandomBuffer, handshakeAnswer2.subarray(0, 32))) {
                         logger("Returning")
                         continue
@@ -435,61 +434,53 @@ setImmediate(async () => {
                         const uid = crypto.randomBytes(16)
                         const randomBuffer = crypto.randomBytes(16)
                         const hmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(randomBuffer).digest()
-                        if (config.minimalClient)
-                            await sclient.putObject(`pkeyHandshake/${config.prefix}`, Buffer.concat([uid, randomBuffer]))
-                        else
-                            await s3g.send(new PutObjectCommand({
-                                Bucket: bucketName, Key: `pkeyHandshake/${config.prefix}`,
-                                ACL: 'private', Body: Buffer.concat([uid, randomBuffer]),
-                            }))
-                        while (true) {
+                        await putObj(`pkeyHandshake/${config.prefix}`, Buffer.concat([uid, randomBuffer]))
+                        let handshakeAnswer: Buffer | null = null
+                        const wait2 = Date.now()
+                        while (Date.now() - wait2 < 60000) {
                             try {
-                                let handshakeAnswer: Buffer
-                                if (config.minimalClient) {
-                                    const data = await sclient.getObject(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`)
-                                    handshakeAnswer = Buffer.from(await data.arrayBuffer())
-                                } else {
-                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkeyHandshake/${config.prefix}}/${uid.toString('hex')}` }))
-                                    handshakeAnswer = Buffer.from(await data.Body!.transformToByteArray())
-                                }
-                                if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer)) {
-                                    logger("Continuing")
-                                    continue
-                                }
-                                break
+                                handshakeAnswer = await getObj(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`)
+                                if (handshakeAnswer.length == 48)
+                                    break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
+                                continue
+                            }
+                        }
+                        if (!handshakeAnswer) {
+                            logger("Bad/missing pkeyHandshake2 payload (want 48 bytes)", "error")
+                            continue
+                        }
+                        if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer.subarray(16))) {
+                            logger("Returning")
+                            continue
+                        }
+                        const makeServerBufferHmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(handshakeAnswer.subarray(0, 16)).digest()
+                        const secondRandomBuffer = crypto.randomBytes(16)
+                        putObj(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw, makeServerBufferHmac]))
+                        const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
+                        let handshakeAnswer2: Buffer | null = null
+                        const wait3 = Date.now()
+                        while (Date.now() - wait3 < 60000) {
+                            try {
+                                handshakeAnswer2 = await getObj(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
+                                if (handshakeAnswer.length == 64)
+                                    break
+                            } catch {
+                                await new Promise(r => setTimeout(r, 1000))
+                                continue
                             }
                         }
 
-                        const secondRandomBuffer = crypto.randomBytes(16)
-                        if (config.minimalClient)
-                            await sclient.putObject(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw]))
-                        else
-                            await s3g.send(new PutObjectCommand({
-                                Bucket: bucketName, Key: `pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`,
-                                ACL: 'private', Body: Buffer.concat([secondRandomBuffer, clientPubRaw]),
-                            }))
-                        const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
-                        let handshakeAnswer2: Buffer
-                        while (true) {
-                            try {
-                                if (config.minimalClient) {
-                                    const data = await sclient.getObject(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
-                                    handshakeAnswer2 = Buffer.from(await data.arrayBuffer())
-                                } else {
-                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}` }))
-                                    handshakeAnswer2 = Buffer.from(await data.Body!.transformToByteArray())
-                                }
-                                if (!crypto.timingSafeEqual(secondHmacOfRandomBuffer, handshakeAnswer2.subarray(0, 32))) {
-                                    logger("Returning")
-                                    continue
-                                }
-                                break
-                            } catch {
-                                await new Promise(r => setTimeout(r, 1000))
-                            }
+                        if (!handshakeAnswer2) {
+                            logger("Bad/missing pkeyHandshake2A payload (want 64 bytes)", "error")
+                            continue
                         }
+                        if (!crypto.timingSafeEqual(secondHmacOfRandomBuffer, handshakeAnswer2.subarray(0, 32))) {
+                            logger("Returning")
+                            continue
+                        }
+
                         await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
                             key: { kty: 'OKP', crv: 'X25519', x: handshakeAnswer2.subarray(32).toString('base64url') },
                             format: 'jwk',
