@@ -702,14 +702,13 @@ if (mode == "http") {
                         while (Date.now() - wait1 < 60000) {
                             try {
                                 clientData = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
-                                if (clientData.length !== 32)
-                                    break
+                                break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
                                 continue
                             }
                         }
-                        if (!clientData) {
+                        if (!clientData || clientData.length !== 32) {
                             logger("Timeout/bad payload waiting for pkeyHandshake", "info")
                             continue
                         }
@@ -726,15 +725,14 @@ if (mode == "http") {
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 secondData = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
-                                if (secondData.length !== 80)
-                                    break
+                                break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
                                 continue
                             }
                         }
                         await delObj(`pkeyHandshake/${config.prefixes[i]}/${uid.toString('hex')}`)
-                        if (!secondData) {
+                        if (!secondData || secondData.length !== 80) {
                             logger("Timeout/bad payload waiting for pkeyHandshake2", "info")
                             continue
                         }
