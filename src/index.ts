@@ -1,4 +1,4 @@
-import net, { connect } from 'net'
+import net from 'net'
 import crypto from 'crypto'
 import { exit } from 'process'
 import { Redis } from 'ioredis'
