@@ -18,25 +18,6 @@ Also in redis mode whenever you exit, it flushes out your db for NOW, i will mak
 If somehow your hkdfSHA256 gets leaked, well its not a guessable thing but if its get leaked your connection can be hijacked easily in client side, its like tls key leak
 Of course they keep it in a place to not be leaked you know? It shouldn't be rotated anyway cause it shouldn't be transmitted too, Tt shouldn't be leaked in first place, If i add an asymmetric signing/verification after it they can dos it, with authentication api even without it, no one can fuck this except people have hands on our message buses (like provider)
 
-# How it works?
-Well cdn mode is too clear its just a simple api that gives you bullshit chunk but i explain s3 and redis mode
-Well the connection happens like this (not telling encryption yet)\
-inform -> Telling details about connection
-middle of connection
-and the end
-well everything should be encrypted somehow without exposing it
-inform needs a symmetricKey it can have random iv, because we have a simple check that checks wether they this connectionID exists or not, so replay attack cant happen there
-symmetricKey of inform gets generated like this
-in start we will exchange both things, we keep doing this every five minute, its an interval
-server sends its public key and client sends hmac of server public key alongside its own private key alongside the client's public key
-server first validates if the hmac is fine or not (timingSafeEqual)
-then we also save the client public key too
-so with our private key and client public key in server and server public key and client public key in client
-we can have a symmetric key that can be used for our informs
-informs get encrypted with this symmetric keys and also we perform a similiar thing here for making a symmetric key for rest of our encryption, we got a symmetricKey1 for normal encryption and symmetricKeyACK (name is abritrary) for knowing how much bandwidth we should give, this is a basic forward secrecy
-for replay attacks of course we use increment/decrement approach for iv, we assume serverIv is (0 << 96) - 1 and client ivs are zero, client ivs collide but both use different symmetric key
-hmacSHA256 NEVER gets written in channel, its just for verification of public key we receive from client in our interval, if it becomes wrong we drop it, this is for PSK authentication, (We use hkdfSHA256 for seed of our symmetricKeys, its useful for client cause we can drop connections which have wrong public keys and those are giving us fake appserver chunks, so client connection cant be hijacked this way)
-
 # Installation
 Generate a random 32byte sha and make it base64
 ```
