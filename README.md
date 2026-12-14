@@ -21,9 +21,11 @@ Of course they keep it in a place to not be leaked you know? It shouldn't be rot
 
 # How it works?
 For decreasing round trips i made this exchanger that runs every 5minute for client, and server accepts all handshakes all the time
-Client sends a buffer and make hmac of it with a hkdfSHA256 for itself and server gets the buffer and make the hmac of it and it makes (all compares are timing safe) the hmac of it
-Then server sends the hmac and client compares, if it succeeds client makes a new buffer and alongside of its public key sends the packet to server and server again compares the new
-Hmac and if it succeeds server sends the hmac alongside its public key, then they both know their public key, so they can use diffieHellman function with the public key they know
+Client makes a buffer, saves hmac of it, and sends it to server, server takes it, and send the hmac of the
+Client buffer, alongside of its random buffer that server also generated hmac for it, client gets the hmac
+Of its own buffer, it compares if it succeeds, it sends the hmac of server buffer alongside of its public key
+If server compares and succeeds, it sends its own public key (all comparings are timing safe)
+Then they both know their public key, so they can use diffieHellman function with the public key they know
 And the private key, then they can use the diffleHellman output (ikm, Input Keying Material) for hkdf, also hkdf uses the hkdfSHA256 for its seed, so they know a symmetric key
 For encrypting/decrypting inform packets, inform packets showing destination addresse, port, SOCKS5 ATYP, connection created public key (we call it cpk),
 Then after this we need two other symmetric key, for our normal packets, and for iterator that manages bandwidth of normal packets, so we again use diffieHellman function with
