@@ -702,6 +702,7 @@ if (mode == "http") {
                         while (Date.now() - wait1 < 60000) {
                             try {
                                 clientData = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
+                                await delObj(`pkeyHandshake/${config.prefixes[i]}`)
                                 break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
@@ -717,7 +718,6 @@ if (mode == "http") {
                         const randomBuffer = clientData.subarray(16, 32)
                         const serverWillingHmacBuffer = crypto.createHmac("sha256", secret).update(serverRandomBuffer).digest()
                         const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
-                        await delObj(`pkeyHandshake/${config.prefixes[i]}`)
                         await putObj(`pkeyHandshake/${config.prefixes[i]}/${uid.toString('hex')}`, Buffer.concat([serverRandomBuffer, hmacOfRandomBuffer]))
 
                         let secondData: Buffer | null = null
@@ -725,13 +725,13 @@ if (mode == "http") {
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 secondData = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
+                                await delObj(`pkeyHandshake/${config.prefixes[i]}`)
                                 break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
                                 continue
                             }
                         }
-                        await delObj(`pkeyHandshake/${config.prefixes[i]}/${uid.toString('hex')}`)
                         if (!secondData || secondData.length !== 80) {
                             logger("Timeout/bad payload waiting for pkeyHandshake2", "info")
                             continue
