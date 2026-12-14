@@ -652,14 +652,22 @@ if (mode == "http") {
                             }
                             const uid = clientData.subarray(0, 16)
                             const randomBuffer = clientData.subarray(16, 32)
+                            const serverBuffer = crypto.randomBytes(16)
+                            const serverWillingHmac = crypto.createHmac("sha256", secret).update(serverBuffer).digest()
                             const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
-                            await conn1.lpush(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, hmacOfRandomBuffer)
+                            await conn1.lpush(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, Buffer.concat([serverBuffer, hmacOfRandomBuffer]))
 
                             const secondData = (await conn1.brpopBuffer(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`, 10))?.[1]
-                            if (!secondData || secondData.length !== 48) {
-                                logger("Bad/missing pkeyHandshake2 payload (want 48 bytes = secondRandomBuffer+clientPub), got " + secondData?.length, "error")
+                            if (!secondData || secondData.length !== 80) {
+                                logger("Bad/missing pkeyHandshake2 payload (want 80 bytes = secondRandomBuffer+clientPub), got " + secondData?.length, "error")
                                 continue
                             }
+
+                            if (!crypto.timingSafeEqual(serverWillingHmac, secondData.subarray(48, 80))) {
+                                logger("Returning", "error")
+                                continue
+                            }
+
                             get.key = crypto.generateKeyPairSync('x25519')
                             get.tim = Date.now()
                             mapOfKeys.set(config.prefixes[i]!, get)
@@ -703,30 +711,39 @@ if (mode == "http") {
                             continue
                         }
                         const uid = clientData.subarray(0, 16)
+                        const serverRandomBuffer = crypto.randomBytes(16)
                         const randomBuffer = clientData.subarray(16, 32)
+                        const serverWillingHmacBuffer = crypto.createHmac("sha256", secret).update(serverRandomBuffer).digest()
                         const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
                         await delObj(`pkeyHandshake/${config.prefixes[i]}`)
-                        await putObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, hmacOfRandomBuffer)
+                        await putObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, [serverRandomBuffer, hmacOfRandomBuffer])
 
                         let secondData: Buffer | null = null
                         const wait2 = Date.now()
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 const d = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
-                                if (d.length === 48) {
+                                if (d.length === 80) {
                                     secondData = d
                                     break
                                 }
-                            } catch { }
-                            await new Promise(r => setTimeout(r, 500))
+                            } catch {
+                                await new Promise(r => setTimeout(r, 500))
+                                continue
+                            }
                         }
                         await delObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`)
                         if (!secondData) {
                             logger("Timeout/bad payload waiting for pkeyHandshake2", "info")
                             continue
                         }
+
+                        if (!crypto.timingSafeEqual(secondData.subarray(48, 80), serverWillingHmacBuffer)) {
+                            logger("Returning", "info")
+                            continue
+                        }
                         const secondRandomBuffer = secondData.subarray(0, 16)
-                        const clientPubRaw = secondData.subarray(16, 32)
+                        const clientPubRaw = secondData.subarray(16, 48)
                         const secondHmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(secondRandomBuffer).digest()
                         await delObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
                         get.key = crypto.generateKeyPairSync('x25519')
