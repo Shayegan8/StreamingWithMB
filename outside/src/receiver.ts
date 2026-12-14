@@ -34,12 +34,10 @@ function logger(param: string, type?: string) {
         : (type == "error" ? `[\x1b[31mERR\x1b[0m] [\x1b[32m${mode}\x1b[0m] ${date.getHours()}:${date.getMinutes()}:${date.getSeconds()} ${param}` : param))
 }
 
-const workingDNSes = new Map<string, string>() // Map<address, ip>
-let fastestDNSes = new Map<string, string>() //Map<address, fastest ip>
 
 async function getFastestIP(address: string, port: number): Promise<string | undefined> {
-    if (fastestDNSes.has(address))
-        return fastestDNSes.get(address)
+    const workingDNSes = new Map<string, string>()
+    let fastestDNSes = new Map<string, string>()
     try {
         const ipv4s = (await dns.resolve(address)).filter(x => x.includes('.'))
         if (ipv4s.length == 0)
@@ -602,8 +600,6 @@ if (mode == "http") {
 
     const mapOfKeys: Map<string, {
         key?: crypto.KeyPairExportResult<{}>,
-        serverPrivateKey?: crypto.KeyObject,
-        serverPublicKey?: crypto.KeyObject,
         clientPublicKey?: crypto.KeyObject,
         symmetricKey?: Buffer,
         symmetricKeyQueue?: PQueue,
@@ -619,7 +615,6 @@ if (mode == "http") {
         mapOfKeys.set(config.prefixes[i]!, {
             ready: false,
             tim: Date.now(),
-            key: crypto.generateKeyPairSync('x25519'),
             waiters: [],
             sockets: new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>(),
             seenInforms: new Map<string, any>(),
@@ -632,14 +627,11 @@ if (mode == "http") {
             while (true) {
                 const get = mapOfKeys.get(config.prefixes[i]!)!
 
-                const needsRotation = !get.serverPrivateKey ||
-                    (Date.now() - (get.tim ?? 0)) > 300000
+                const needsRotation = (Date.now() - (get.tim ?? 0)) > 300000
 
                 if (needsRotation) {
                     resetKeyReady(get)
                     get.key = crypto.generateKeyPairSync('x25519')
-                    get.serverPrivateKey = get.key.privateKey
-                    get.serverPublicKey = get.key.publicKey
                     get.tim = Date.now()
                     mapOfKeys.set(config.prefixes[i]!, get)
                 }
@@ -668,8 +660,11 @@ if (mode == "http") {
                                 logger("Bad/missing pkeyHandshake2 payload (want 48 bytes = secondRandomBuffer+clientPub), got " + secondData?.length, "error")
                                 continue
                             }
+                            get.key = crypto.generateKeyPairSync('x25519')
+                            get.tim = Date.now()
+                            mapOfKeys.set(config.prefixes[i]!, get)
                             resetKeyReady(get)
-                            const serverPublicKeySend = Buffer.from(get.serverPublicKey!.export({ format: 'jwk' }).x!, 'base64url')
+                            const serverPublicKeySend = Buffer.from(get.key.publicKey!.export({ format: 'jwk' }).x!, 'base64url')
                             const secondRandomBuffer = secondData.subarray(0, 16)
                             const clientPubRaw = secondData.subarray(16, 48)
                             const secondHmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(secondRandomBuffer).digest()
@@ -683,7 +678,7 @@ if (mode == "http") {
                             get.hmac = secondHmacOfRandomBuffer
 
                             await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                                publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
+                                publicKey: get.clientPublicKey!, privateKey: get.key!.privateKey!
                             }), secret, secondHmacOfRandomBuffer, 32)))
 
                             get.tim = Date.now()
@@ -734,8 +729,11 @@ if (mode == "http") {
                         const clientPubRaw = secondData.subarray(16, 32)
                         const secondHmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(secondRandomBuffer).digest()
                         await delObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
+                        get.key = crypto.generateKeyPairSync('x25519')
+                        get.tim = Date.now()
+                        mapOfKeys.set(config.prefixes[i]!, get)
                         resetKeyReady(get)
-                        const serverPublicKeySend = Buffer.from(get.serverPublicKey!.export({ format: 'jwk' }).x!, 'base64url')
+                        const serverPublicKeySend = Buffer.from(get.key.publicKey!.export({ format: 'jwk' }).x!, 'base64url')
                         await putObj(`pkeyHandshake2A/${config.prefixes[i]}/${uid.toString('hex')}`,
                             Buffer.concat([secondHmacOfRandomBuffer, serverPublicKeySend]))
 
@@ -745,7 +743,7 @@ if (mode == "http") {
                         })
                         get.hmac = secondHmacOfRandomBuffer
                         await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                            publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
+                            publicKey: get.clientPublicKey!, privateKey: get.key!.privateKey!
                         }), secret, secondHmacOfRandomBuffer, 32)))
 
                         get.tim = Date.now()
@@ -817,7 +815,7 @@ if (mode == "http") {
                     publicKey: crypto.createPublicKey({
                         key: { kty: 'OKP', crv: 'X25519', x: things[3]! },
                         format: 'jwk',
-                    }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
+                    }), privateKey: mapOfKeys.get(prefix)!.key!.privateKey!
                 })
 
                 const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `normal${connectionID}`, 32))
