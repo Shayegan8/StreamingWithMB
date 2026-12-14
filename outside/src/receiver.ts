@@ -612,6 +612,7 @@ if (mode == "http") {
         tim?: number,
         hmac?: Buffer,
         sockets?: Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>,
+        seenInformsQueue?: PQueue,
         seenInforms?: Map<string, any> // might be absurd but i do this to make map collide leaser
     }> = new Map()
     for (let i = 0; i < config.prefixes.length; i++)
@@ -622,6 +623,7 @@ if (mode == "http") {
             waiters: [],
             sockets: new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>(),
             seenInforms: new Map<string, any>(),
+            seenInformsQueue: new PQueue({ concurrency: 1 }),
             symmetricKeyQueue: new PQueue({ concurrency: 1 })
         })
 
@@ -630,8 +632,7 @@ if (mode == "http") {
             while (true) {
                 const get = mapOfKeys.get(config.prefixes[i]!)!
 
-                const needsRotation =
-                    !get.serverPrivateKey ||
+                const needsRotation = !get.serverPrivateKey ||
                     (Date.now() - (get.tim ?? 0)) > 300000
 
                 if (needsRotation) {
@@ -639,7 +640,6 @@ if (mode == "http") {
                     get.key = crypto.generateKeyPairSync('x25519')
                     get.serverPrivateKey = get.key.privateKey
                     get.serverPublicKey = get.key.publicKey
-                    get.tim = Date.now()
                     get.tim = Date.now()
                     mapOfKeys.set(config.prefixes[i]!, get)
                 }
@@ -788,17 +788,20 @@ if (mode == "http") {
                 const tag = payload.subarray(12, 28)
                 const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 44)))
                 await keyReady(mapOfKeys.get(prefix))
-                if (mapOfKeys.get(prefix)!.seenInforms!.has(connectionID)) {
-                    logger(`this ${connectionID} id already been made in this prefix, probably an attack attempt`, "error")
-                    return
-                }
+
+                mapOfKeys.get(prefix)!.seenInformsQueue!.add(() => {
+                    if (mapOfKeys.get(prefix)!.seenInforms!.has(connectionID)) {
+                        logger(`this ${connectionID} id already been made in this prefix, probably an attack attempt`, "error")
+                        return
+                    }
+                    mapOfKeys.get(prefix)!.seenInforms!.set(connectionID, {})
+                })
                 const encryptedChunk = payload.subarray(44)
                 let decipher: crypto.DecipherGCM
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv))
                 decipher!.setAuthTag(tag)
                 decipher!.setAAD(payload.subarray(28, 44), { plaintextLength: encryptedChunk.length })
                 const decryptedChunk1 = Buffer.concat([decipher!.update(encryptedChunk), decipher!.final()])
-                mapOfKeys.get(prefix)!.seenInforms!.set(connectionID, {})
                 const things = decryptedChunk1.toString('utf8').split(',')!
                 const dstaddr = things[0]!
                 const dstport = parseInt(things[1]!)
@@ -854,33 +857,40 @@ if (mode == "http") {
 
                 let bandwidth = { dumber: 512 * 1024 }
                 const bandwidthQueue = new PQueue({ concurrency: 1 })
+                const intervQueue = new PQueue({ concurrency: 1 })
                 const interv = mode == "redis" ? setInterval(async () => {
-                    let buffered: Uint8Array<ArrayBufferLike> | undefined
-                    if (mode == "redis") {
-                        buffered = (await ackconn!.brpopBuffer(`${prefix}/ack,${connectionID}`, 0))?.[1]
-                        if (!buffered) {
-                            logger(`We recaived a null buffer for bandwidth request in ${connectionID}:${dstaddr}:${dstport}? this might be an attack attempt`, "error")
-                            return
+                    await intervQueue.add(async () => {
+                        try {
+                            let buffered: Uint8Array<ArrayBufferLike> | undefined
+                            if (mode == "redis") {
+                                buffered = (await ackconn!.brpopBuffer(`${prefix}/ack,${connectionID}`, 0))?.[1]
+                                if (!buffered) {
+                                    logger(`We recaived a null buffer for bandwidth request in ${connectionID}:${dstaddr}:${dstport}? this might be an attack attempt`, "error")
+                                    return
+                                }
+                                const extractIvACK = buffered!.subarray(0, 12)
+                                let bad = false
+                                await clientAIvQueue.add(() => {
+                                    if (makeIv12Byte(clientAIv).equals(extractIvACK))
+                                        clientAIv += 1n
+                                    else
+                                        bad = true
+                                })
+                                if (bad) {
+                                    logger(`Iv dosen't seem to be good for ${connectionID}:${dstaddr}:${dstport}, this might be an attack attempt`, "error")
+                                    return
+                                }
+                                const tagACK = buffered!.subarray(12, 28)
+                                const encryptedChunkACK = buffered!.subarray(28)
+                                const decipherACK = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKeyACK, extractIvACK)
+                                decipherACK.setAuthTag(tagACK)
+                                const decryptedChunkACK = Buffer.concat([decipherACK.update(encryptedChunkACK), decipherACK.final()])
+                                bandwidthQueue.add(() => bandwidth.dumber = parseInt(decryptedChunkACK.toString('utf8')))
+                            }
+                        } catch (e) {
+                            logger(e as any, "error")
                         }
-                        const extractIvACK = buffered!.subarray(0, 12)
-                        let bad = false
-                        await clientAIvQueue.add(() => {
-                            if (makeIv12Byte(clientAIv).equals(extractIvACK))
-                                clientAIv += 1n
-                            else
-                                bad = true
-                        })
-                        if (bad) {
-                            logger(`Iv dosen't seem to be good for ${connectionID}:${dstaddr}:${dstport}, this might be an attack attempt`, "error")
-                            return
-                        }
-                        const tagACK = buffered!.subarray(12, 28)
-                        const encryptedChunkACK = buffered!.subarray(28)
-                        const decipherACK = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKeyACK, extractIvACK)
-                        decipherACK.setAuthTag(tagACK)
-                        const decryptedChunkACK = Buffer.concat([decipherACK.update(encryptedChunkACK), decipherACK.final()])
-                        bandwidthQueue.add(() => bandwidth.dumber = parseInt(decryptedChunkACK.toString('utf8')))
-                    }
+                    })
                 }, 1000) : null
                 if (mode == "s3")
                     setImmediate(async () => {
