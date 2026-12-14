@@ -438,6 +438,7 @@ setImmediate(async () => {
                         publicKey: serverPublicPKey, privateKey: key.privateKey
                     }), Buffer.from(config.hmacSHA256, 'base64'), secondHmacOfRandomBuffer, 32)))
                     signalKeyReady()
+                    logger("ready")
                 } finally {
                     conn1.disconnect()
                 }
@@ -770,7 +771,7 @@ const server = net.createServer((socket) => {
                         let usingSymmetricKey1: Buffer
                         let usingSymmetricKeyACK: Buffer
                         const aasss = Date.now()
-                        logger("hooooo waiiting")
+                        logger(`connectionID: ${connectionID}`)
                         await keyReady()
                         logger(`I waited about ${Date.now() - aasss}`)
                         await serverPublicPKeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
@@ -785,9 +786,7 @@ const server = net.createServer((socket) => {
                         let cipher: crypto.CipherCCM
                         const siv = crypto.randomBytes(12)
                         await symmetricKeyQueue.add(() => {
-                            logger(symmetricKey!.toString('hex'))
                             cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey!, siv)
-
                         })
                         cipher!.setAAD(uuidToBuffer(connectionID), {
                             plaintextLength: msg!.byteLength
