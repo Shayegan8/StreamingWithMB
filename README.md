@@ -1,22 +1,38 @@
 # Virtual Private Network over Redis/S3 Object Storage/CDN
 This is a really simple VPN that uses Redis or AWS S3 Object storage as message bus and routes your traffic through your VPN server with it. It also have http mode, which is assumed you use a cdn for routing it.
 
-# Features
-- It uses chrome fingerprints for s3 and http modes
-- Redis connection reconnect every n second
+# Description
+It's a socks5 proxy (client), It supports TCP with Ipv4 now, In future i will add udp associate and Ipv6 too if this gets famous.
+You can have "s3" and "redis" modes for now, I made this for personal use, but as described in bottom
+It can be used in production obviously because its cryptographically safe
 
 # Important
 For backpressure and authentication you should use an api like this [https://github.com/Shayegan8/secap](https://github.com/Shayegan8/secap)
-I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway, but authentication is kinda fine
+I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway, but authentication is kinda fine)
 
 # More Important
 http mode is not ready yet, its data channel were tested in old commits, maybe i remove it because its not
-anything special, but other modes are really fine it has forward secrecy, replay attack protection with iv of course ivs cant collide, it has everything provider cant access anydata of yours, it just can block connections
+Anything special, but other modes are really fine it has forward secrecy, replay attack protection with iv of course ivs cant collide, it has everything provider cant access anydata of yours, it just can block connections
 Also in redis mode whenever you exit, it flushes out your db for NOW, i will make a logic like s3 cleanup for it
 
 # VERY VERY Important
 If somehow your hkdfSHA256 gets leaked, well its not a guessable thing but if its get leaked your connection can be hijacked easily in client side, its like tls key leak
 Of course they keep it in a place to not be leaked you know? It shouldn't be rotated anyway cause it shouldn't be transmitted too, Tt shouldn't be leaked in first place, If i add an asymmetric signing/verification after it they can dos it, with authentication api even without it, no one can fuck this except people have hands on our message buses (like provider)
+
+# How it works?
+For decreasing round trips i made this exchanger that runs every 5minute for client, and server accepts all handshakes all the time
+Client sends a buffer and make hmac of it with a hkdfSHA256 for itself and server gets the buffer and make the hmac of it and it makes (all compares are timing safe) the hmac of it
+Then server sends the hmac and client compares, if it succeeds client makes a new buffer and alongside of its public key sends the packet to server and server again compares the new
+Hmac and if it succeeds server sends the hmac alongside its public key, then they both know their public key, so they can use diffieHellman function with the public key they know
+And the private key, then they can use the diffleHellman output (ikm, Input Keying Material) for hkdf, also hkdf uses the hkdfSHA256 for its seed, so they know a symmetric key
+For encrypting/decrypting inform packets, inform packets showing destination addresse, port, SOCKS5 ATYP, connection created public key (we call it cpk),
+Then after this we need two other symmetric key, for our normal packets, and for iterator that manages bandwidth of normal packets, so we again use diffieHellman function with
+Cpk we know and public key we exchanged in that 5minute interval which exchanges keys, both client and server do that and we have our connection safe.
+
+# About configuration
+Well you can have many prefixes in your server, and each of them have a collections that contain connection properties, and each of them needs a hmacSHA256
+For example if you have prefixes "0", "adwdadwad", you need to generate two random hmacSHA256 that a client proxy can know it, in hmacSHA256s field in server config
+Put the hmacSHA256 index same as prefix indes, for example 0t index in prefixes is "0" and 0t index in hmacSHA256s should relate to the "0", it's a basic json array
 
 # Installation
 Generate a random 32byte sha and make it base64
@@ -79,7 +95,6 @@ config.json sample for vpn server
         "0",
         "1"
     ],
-    "concurrency": 2500, // how much a prefix can make callback (socket)
     "logger": false,
     "delete": false,
     "hmacSHA256s": ["..."]
