@@ -374,7 +374,6 @@ async function redisOp<T>(fn: (c: Redis | null) => Promise<T>): Promise<T> {
 
 let serverPublicPKey: crypto.KeyObject
 let symmetricKey = mode == "http" ? Buffer.from(config.symmetricKey, "hex") : undefined
-const key = crypto.generateKeyPairSync('x25519')
 const symmetricKeyQueue = new PQueue({ concurrency: 1 })
 const serverPublicPKeyQueue = new PQueue({ concurrency: 1 })
 let ready = false
@@ -398,6 +397,8 @@ setImmediate(async () => {
         try {
             logger("Waiting for PKey", "info")
             resetKeyReady()
+            const key = crypto.generateKeyPairSync('x25519')
+            const clientPubRaw = Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')
             if (mode == "redis") {
                 let conn1: Redis
                 if (config.tls == "")
@@ -412,19 +413,30 @@ setImmediate(async () => {
                         tls: { servername: config.tls }
                     })
                 try {
-                    const pkey = (await conn1.brpopBuffer(`pkey/${config.prefix}`, 0))?.[1]!
+                    const uid = crypto.randomBytes(16)
+                    const randomBuffer = crypto.randomBytes(16)
+                    const hmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(randomBuffer).digest()
+                    await conn1.lpush(`pkeyHandshake/${config.prefix}`, Buffer.concat([uid, randomBuffer]))
+                    const handshakeAnswer = (await conn1.brpopBuffer(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`, 0))?.[1]!
+                    if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer)) {
+                        logger("Returning")
+                        return
+                    }
+                    const secondRandomBuffer = crypto.randomBytes(16)
+                    await conn1.lpush(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw]))
+                    const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
+                    const handshakeAnswer2 = (await conn1.brpopBuffer(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`, 0))?.[1]!
+                    if (!crypto.timingSafeEqual(secondHmacOfRandomBuffer, handshakeAnswer2.subarray(0, 32))) {
+                        logger("Returning")
+                        return
+                    }
                     await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: pkey.toString('base64url') },
+                        key: { kty: 'OKP', crv: 'X25519', x: handshakeAnswer2.subarray(32).toString('base64url') },
                         format: 'jwk',
                     }))
-
-                    logger("Done", "info")
-
-                    const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url')).digest()
-                    await conn1.lpush(`hmacPkey/${config.prefix}`, Buffer.concat([hmac, Buffer.from(key.publicKey.export({ format: 'jwk' },).x!, 'base64url')]))
                     await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                         publicKey: serverPublicPKey, privateKey: key.privateKey
-                    }), Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
+                    }), Buffer.from(config.hmacSHA256, 'base64'), secondHmacOfRandomBuffer, 32)))
                     signalKeyReady()
                 } finally {
                     conn1.disconnect()
@@ -432,69 +444,71 @@ setImmediate(async () => {
             } else {
                 while (true) {
                     try {
-                        let serverPublicKey: crypto.KeyObject | null = null
-                        while (!serverPublicKey) {
+                        const uid = crypto.randomBytes(16)
+                        const randomBuffer = crypto.randomBytes(16)
+                        const hmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(randomBuffer).digest()
+                        if (config.minimalClient)
+                            await sclient.putObject(`pkeyHandshake/${config.prefix}`, Buffer.concat([uid, randomBuffer]))
+                        else
+                            await s3g.send(new PutObjectCommand({
+                                Bucket: bucketName, Key: `pkeyHandshake/${config.prefix}`,
+                                ACL: 'private', Body: Buffer.concat([uid, randomBuffer]),
+                            }))
+                        while (true) {
                             try {
-                                let buf: Buffer
+                                let handshakeAnswer: Buffer
                                 if (config.minimalClient) {
-                                    const data = await sclient.getObject(`pkey/${config.prefix}`)
-                                    buf = Buffer.from(await data.arrayBuffer())
+                                    const data = await sclient.getObject(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`)
+                                    handshakeAnswer = Buffer.from(await data.arrayBuffer())
                                 } else {
-                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefix}` }))
-                                    buf = Buffer.from(await data.Body!.transformToByteArray())
+                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkeyHandshake/${config.prefix}}/${uid.toString('hex')}` }))
+                                    handshakeAnswer = Buffer.from(await data.Body!.transformToByteArray())
                                 }
-                                serverPublicKey = crypto.createPublicKey({
-                                    key: { kty: 'OKP', crv: 'X25519', x: buf.toString('base64url') },
-                                    format: 'jwk',
-                                })
+                                if (!crypto.timingSafeEqual(hmacOfRandomBuffer, handshakeAnswer)) {
+                                    logger("Continuing")
+                                    continue
+                                }
+                                break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
                             }
                         }
-                        await serverPublicPKeyQueue.add(() => serverPublicPKey = serverPublicKey!)
 
-                        const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64'))
-                            .update(Buffer.from(serverPublicPKey.export({ format: 'jwk' }).x!, 'base64url'))
-                            .digest()
-                        const clientPub = Buffer.from(key.publicKey.export({ format: 'jwk' }).x!, 'base64url')
+                        const secondRandomBuffer = crypto.randomBytes(16)
                         if (config.minimalClient)
-                            await sclient.putObject(`hmacPkey/${config.prefix}`, Buffer.concat([hmac, clientPub]))
+                            await sclient.putObject(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw]))
                         else
                             await s3g.send(new PutObjectCommand({
-                                Bucket: bucketName, Key: `hmacPkey/${config.prefix}`,
-                                ACL: 'private', Body: Buffer.concat([hmac, clientPub]),
+                                Bucket: bucketName, Key: `pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`,
+                                ACL: 'private', Body: Buffer.concat([secondRandomBuffer, clientPubRaw]),
                             }))
-
-                        let answer: 'ok' | 'retry' | 'timeout' = 'timeout'
-                        const pollStart = Date.now()
-                        while (Date.now() - pollStart < 60000) {
+                        const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
+                        let handshakeAnswer2: Buffer
+                        while (true) {
                             try {
-                                let buf: Buffer
                                 if (config.minimalClient) {
-                                    const data = await sclient.getObject(`answer/${config.prefix}`)
-                                    buf = Buffer.from(await data.arrayBuffer())
+                                    const data = await sclient.getObject(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
+                                    handshakeAnswer2 = Buffer.from(await data.arrayBuffer())
                                 } else {
-                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `answer/${config.prefix}` }))
-                                    buf = Buffer.from(await data.Body!.transformToByteArray())
+                                    const data = await s3g.send(new GetObjectCommand({ Bucket: bucketName, Key: `pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}` }))
+                                    handshakeAnswer2 = Buffer.from(await data.Body!.transformToByteArray())
                                 }
-                                if (buf.equals(Buffer.from([0x00]))) { answer = 'ok'; break }
-                                if (buf.equals(Buffer.from([0x01]))) { answer = 'retry'; break }
-                            } catch { }
-                            await new Promise(r => setTimeout(r, 500))
+                                if (!crypto.timingSafeEqual(secondHmacOfRandomBuffer, handshakeAnswer2.subarray(0, 32))) {
+                                    logger("Returning")
+                                    continue
+                                }
+                                break
+                            } catch {
+                                await new Promise(r => setTimeout(r, 1000))
+                            }
                         }
-
-                        if (answer === 'retry') {
-                            logger("Server signaled retry, redoing exchange", "info")
-                            continue
-                        }
-                        if (answer === 'timeout') {
-                            logger("Answer poll timed out, redoing exchange", "info")
-                            continue
-                        }
-
-                        await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256',
-                            crypto.diffieHellman({ publicKey: serverPublicPKey, privateKey: key.privateKey }),
-                            Buffer.from(config.hmacSHA256, 'base64'), hmac, 32)))
+                        await serverPublicPKeyQueue.add(async () => serverPublicPKey = crypto.createPublicKey({
+                            key: { kty: 'OKP', crv: 'X25519', x: handshakeAnswer2.subarray(32).toString('base64url') },
+                            format: 'jwk',
+                        }))
+                        await symmetricKeyQueue.add(() => symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                            publicKey: serverPublicPKey, privateKey: key.privateKey
+                        }), Buffer.from(config.hmacSHA256, 'base64'), secondHmacOfRandomBuffer, 32)))
                         signalKeyReady()
                         break
                     } catch (e) {
@@ -760,7 +774,7 @@ const server = net.createServer((socket) => {
                         await keyReady()
                         logger(`I waited about ${Date.now() - aasss}`)
                         await serverPublicPKeyQueue.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
-                            msg = Buffer.from(`${DSTADDR},${DSTPORT},${ATYP},${publicKey.export({ format: 'jwk' }).x!},${serverPublicPKey.export({ format: 'jwk' }).x!}`)
+                            msg = Buffer.from(`${DSTADDR},${DSTPORT},${ATYP},${publicKey.export({ format: 'jwk' }).x!}`)
                             dh.dh = crypto.diffieHellman({
                                 publicKey: serverPublicPKey, privateKey: privateKey
                             })
