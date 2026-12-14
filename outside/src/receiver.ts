@@ -702,7 +702,7 @@ if (mode == "http") {
                         while (Date.now() - wait1 < 60000) {
                             try {
                                 clientData = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
-                                if (clientData.length != 32)
+                                if (clientData.length !== 32)
                                     break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
