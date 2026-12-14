@@ -440,14 +440,13 @@ setImmediate(async () => {
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 handshakeAnswer = await getObj(`pkeyHandshake/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer.length !== 48)
-                                    break
+                                break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
                                 continue
                             }
                         }
-                        if (!handshakeAnswer) {
+                        if (!handshakeAnswer || handshakeAnswer.length !== 48) {
                             logger("Bad/missing pkeyHandshake2 payload (want 48 bytes)", "error")
                             continue
                         }
@@ -464,15 +463,14 @@ setImmediate(async () => {
                         while (Date.now() - wait3 < 60000) {
                             try {
                                 handshakeAnswer2 = await getObj(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer2.length !== 64)
-                                    break
+                                break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))
                                 continue
                             }
                         }
 
-                        if (!handshakeAnswer2) {
+                        if (!handshakeAnswer2 || handshakeAnswer2.length !== 64) {
                             logger("Bad/missing pkeyHandshake2A payload (want 64 bytes)", "error")
                             continue
                         }
