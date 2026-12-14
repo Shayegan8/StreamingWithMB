@@ -701,13 +701,16 @@ if (mode == "http") {
                         const wait1 = Date.now()
                         while (Date.now() - wait1 < 60000) {
                             try {
-                                const d = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
-                                if (d.length === 32) { clientData = d; break }
-                            } catch { }
-                            await new Promise(r => setTimeout(r, 500))
+                                clientData = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
+                                if (clientData.length != 32)
+                                    break
+                            } catch {
+                                await new Promise(r => setTimeout(r, 500))
+                                continue
+                            }
                         }
                         if (!clientData) {
-                            logger("Timeout waiting for pkeyHandshake", "info")
+                            logger("Timeout/bad payload waiting for pkeyHandshake", "info")
                             continue
                         }
                         const uid = clientData.subarray(0, 16)
@@ -722,11 +725,9 @@ if (mode == "http") {
                         const wait2 = Date.now()
                         while (Date.now() - wait2 < 60000) {
                             try {
-                                const d = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
-                                if (d.length === 80) {
-                                    secondData = d
+                                secondData = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
+                                if (secondData.length !== 80)
                                     break
-                                }
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
                                 continue
