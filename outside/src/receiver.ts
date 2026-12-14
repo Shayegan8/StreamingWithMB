@@ -650,20 +650,12 @@ if (mode == "http") {
         key?: crypto.KeyPairExportResult<{}>,
         serverPrivateKey?: crypto.KeyObject,
         serverPublicKey?: crypto.KeyObject,
-        serverPrivateKeyOld?: crypto.KeyObject,
-        serverPublicKeyOld?: crypto.KeyObject,
         clientPublicKey?: crypto.KeyObject,
-        clientPublicKeyOld?: crypto.KeyObject,
         symmetricKey?: Buffer,
-        oldSymmetricKey?: Buffer
-        symmetricKeyQueue?: PQueue
         ready?: boolean,
         waiters?: Array<() => void>,
         tim?: number,
-        timOld?: number
-        success?: boolean,
         hmac?: Buffer,
-        hmacOld?: Buffer,
         sockets?: Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>,
         seenInforms?: Map<string, any> // might be absurd but i do this to make map collide leaser
     }> = new Map()
@@ -671,225 +663,163 @@ if (mode == "http") {
         mapOfKeys.set(config.prefixes[i]!, {
             ready: false,
             tim: Date.now(),
-            success: false,
             key: crypto.generateKeyPairSync('x25519'),
             waiters: [],
             sockets: new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>(),
-            seenInforms: new Map<string, any>,
-            symmetricKeyQueue: new PQueue({ concurrency: 1 })
+            seenInforms: new Map<string, any>
         })
+
+    const getObj = async (k: string) => {
+        if (config.minimalClient) {
+            const data = await sclient.getObject(k)
+            return Buffer.from(await data.arrayBuffer())
+        } else {
+            const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: k }))
+            return Buffer.from(await data.Body!.transformToByteArray())
+        }
+    }
+    const putObj = async (k: string, body: Buffer) => {
+        if (config.minimalClient) await sclient.putObject(k, Buffer.from(body))
+        else await s3.send(new PutObjectCommand({ Bucket: bucketName, Key: k, ACL: 'private', Body: body }))
+    }
+    const delObj = async (k: string) => {
+        try {
+            if (config.minimalClient) await sclient.deleteObject(k)
+            else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: k }))
+        } catch { }
+    }
 
     for (let i = 0; i < config.prefixes.length; i++) {
         setImmediate(async () => {
             while (true) {
                 const get = mapOfKeys.get(config.prefixes[i]!)!
                 if ((Date.now() - get.tim!) > 300000) {
-                    get.success = true
-                    get.tim = Date.now()
-                    get.timOld = get.tim!
-                    mapOfKeys.set(config.prefixes[i]!, get)
+                    resetKeyReady(get)
+                    mapOfKeys.set(config.prefixes[i]!, {
+                        ready: false,
+                        tim: Date.now(),
+                        key: crypto.generateKeyPairSync('x25519'),
+                        waiters: [],
+                        sockets: new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>(),
+                        seenInforms: new Map<string, any>()
+                    })
                 }
-                //if (get.timOld && (Date.now() - get.timOld) > 600000)
-                //    get.seenInforms?.clear()
-                if (get.serverPrivateKey && get.serverPublicKey && get.success) {
-                    get.serverPrivateKeyOld = get.key!.privateKey
-                    get.serverPublicKeyOld = get.key!.publicKey
-                    get.clientPublicKeyOld = get.clientPublicKey!
-                    get.oldSymmetricKey = get.symmetricKey!
-                    get.hmacOld = get.hmac!
-                    get.key = crypto.generateKeyPairSync('x25519')
-                }
-                get.serverPrivateKey = get.key!.privateKey
-                get.serverPublicKey = get.key!.publicKey
-                const serverPublicKeySend = Buffer.from(get.serverPublicKey.export({ format: 'jwk' }).x!, 'base64url')
-                const hmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256s[i]!, 'base64')).update(serverPublicKeySend).digest()
-                get.hmac = hmac
+                get.key = crypto.generateKeyPairSync('x25519')
+                get.serverPrivateKey = get.key.privateKey
+                get.serverPublicKey = get.key.publicKey
                 mapOfKeys.set(config.prefixes[i]!, get)
+                const secret = Buffer.from(config.hmacSHA256s[i]!, 'base64')
+
                 try {
                     if (mode == "redis") {
                         let conn1: Redis
                         if (config.tls == "")
-                            conn1 = new Redis(config.connstring, {
-                                maxRetriesPerRequest: null,
-                                keepAlive: 10000
-                            })
+                            conn1 = new Redis(config.connstring, { maxRetriesPerRequest: null, keepAlive: 10000 })
                         else
-                            conn1 = new Redis(config.connstring, {
-                                maxRetriesPerRequest: null,
-                                keepAlive: 10000,
-                                tls: { servername: config.tls }
-                            })
-                        logger("asb")
+                            conn1 = new Redis(config.connstring, { maxRetriesPerRequest: null, keepAlive: 10000, tls: { servername: config.tls } })
                         try {
-                            await conn!.del(`pkey/${config.prefixes[i]}`)
-                            conn1!.lpush(`pkey/${config.prefixes[i]}`, serverPublicKeySend)
-                            logger("IM WAIIIIIIIIIIITING")
-                            const clientHmacAndPub = await conn1!.brpopBuffer(`hmacPkey/${config.prefixes[i]}`, 1)
-                            if (!clientHmacAndPub) {
-                                get.success = false
-                                logger("Continuing ", "info")
+                            const clientData = (await conn1.brpopBuffer(`pkeyHandshake/${config.prefixes[i]}`, 0))?.[1]
+                            if (!clientData || clientData.length !== 32) {
+                                logger("Bad pkeyHandshake payload " + clientData?.length, "error")
                                 continue
                             }
-                            const clientData = Buffer.from(clientHmacAndPub?.[1]!)
-                            if (!clientData || clientData.length !== 64) {
-                                get.success = false
-                                logger("Continuing " + clientData?.length, "error")
-                                continue
-                            }
-                            if (!crypto.timingSafeEqual(clientData.subarray(0, 32), hmac)) {
-                                get.success = false
-                                logger("WE ARE UNDER ATTACK, SOMEBODY HAS HAND ON CONNECTION, CHECK REDIS", "error")
+                            const uid = clientData.subarray(0, 16)
+                            const randomBuffer = clientData.subarray(16, 32)
+                            const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
+                            await conn1.lpush(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, hmacOfRandomBuffer)
+
+                            const secondData = (await conn1.brpopBuffer(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`, 10))?.[1]
+                            if (!secondData || secondData.length !== 48) {
+                                logger("Bad/missing pkeyHandshake2 payload (want 48 bytes = secondRandomBuffer+clientPub), got " + secondData?.length, "error")
                                 continue
                             }
                             resetKeyReady(get)
+                            const serverPublicKeySend = Buffer.from(get.serverPublicKey.export({ format: 'jwk' }).x!, 'base64url')
+                            const secondRandomBuffer = secondData.subarray(0, 16)
+                            const clientPubRaw = secondData.subarray(16, 48)
+                            const secondHmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(secondRandomBuffer).digest()
+                            await conn1.lpush(`pkeyHandshake2A/${config.prefixes[i]}/${uid.toString('hex')}`,
+                                Buffer.concat([secondHmacOfRandomBuffer, serverPublicKeySend]))
+
                             get.clientPublicKey = crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(clientData).subarray(32).toString('base64url') },
+                                key: { kty: 'OKP', crv: 'X25519', x: clientPubRaw.toString('base64url') },
                                 format: 'jwk',
                             })
-                            await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                            get.hmac = secondHmacOfRandomBuffer
+                            get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
                                 publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
-                            }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
-                            logger("I approved")
-                            get.success = false
+                            }), secret, secondHmacOfRandomBuffer, 32))
+
+                            get.tim = Date.now()
                             mapOfKeys.set(config.prefixes[i]!, get)
                             signalKeyReady(get)
+                            logger(`Handshake complete for ${config.prefixes[i]}`, "info")
                         } finally {
                             conn1.disconnect()
                         }
-                        logger("khar")
                     } else if (mode == "s3") {
-                        let retryNow = false
-                        try {
-                            if (config.minimalClient)
-                                await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01]))
-                            else
-                                await s3.send(new PutObjectCommand({
-                                    Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
-                                    ACL: 'private', Body: Buffer.from([0x01]),
-                                }))
+                        let clientData: Buffer | null = null
+                        const wait1 = Date.now()
+                        while (Date.now() - wait1 < 60000) {
+                            try {
+                                const d = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
+                                if (d.length === 32) { clientData = d; break }
+                            } catch { }
+                            await new Promise(r => setTimeout(r, 500))
+                        }
+                        if (!clientData) {
+                            logger("Timeout waiting for pkeyHandshake", "info")
+                            continue
+                        }
+                        const uid = clientData.subarray(0, 16)
+                        const randomBuffer = clientData.subarray(16, 32)
+                        const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
+                        await delObj(`pkeyHandshake/${config.prefixes[i]}`)
+                        await putObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, hmacOfRandomBuffer)
 
-                            if (config.minimalClient) {
-                                await Promise.all([
-                                    sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
-                                    sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
-                                ])
-                            } else {
-                                await Promise.all([
-                                    s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
-                                    s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
-                                ])
-                            }
-
-                            if (config.minimalClient)
-                                await sclient.putObject(`pkey/${config.prefixes[i]}`, serverPublicKeySend as Uint8Array<ArrayBuffer>)
-                            else
-                                await s3.send(new PutObjectCommand({
-                                    Bucket: bucketName, Key: `pkey/${config.prefixes[i]}`,
-                                    ACL: 'private', Body: serverPublicKeySend,
-                                }))
-
-                            let clientHmacAndPub: Buffer | null = null
-                            const waitStart = Date.now()
-                            while (Date.now() - waitStart < 30000) {
-                                try {
-                                    if (config.minimalClient) {
-                                        const data = await sclient.getObject(`hmacPkey/${config.prefixes[i]}`)
-                                        clientHmacAndPub = Buffer.from(await data.arrayBuffer())
-                                    } else {
-                                        const data = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
-                                        clientHmacAndPub = Buffer.from(await data.Body!.transformToByteArray())
-                                    }
+                        let secondData: Buffer | null = null
+                        const wait2 = Date.now()
+                        while (Date.now() - wait2 < 60000) {
+                            try {
+                                const d = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
+                                if (d.length === 48) {
+                                    secondData = d
                                     break
-                                } catch {
-                                    await new Promise(r => setTimeout(r, 500))
-                                }
-                            }
-
-                            if (!clientHmacAndPub) {
-                                get.success = false
-                                logger("Timeout waiting for hmacPkey", "info")
-                                continue
-                            }
-                            if (clientHmacAndPub.length !== 64) {
-                                get.success = false
-                                logger("Bad hmacPkey length: " + clientHmacAndPub.length, "error")
-                                try {
-                                    if (config.minimalClient) await sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`)
-                                    else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
-                                } catch { }
-                                continue
-                            }
-                            if (!crypto.timingSafeEqual(clientHmacAndPub.subarray(0, 32), hmac)) {
-                                get.success = false
-                                logger("Mismatch, signaling client to retry", "info")
-                                try {
-                                    if (config.minimalClient)
-                                        await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x01]))
-                                    else
-                                        await s3.send(new PutObjectCommand({
-                                            Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
-                                            ACL: 'private', Body: Buffer.from([0x01]),
-                                        }))
-                                } catch { }
-                                try {
-                                    if (config.minimalClient) await sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`)
-                                    else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` }))
-                                } catch { }
-                                retryNow = true
-                                break
-                            }
-
-                            resetKeyReady(get)
-                            get.clientPublicKey = crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: clientHmacAndPub.subarray(32).toString('base64url') },
-                                format: 'jwk',
-                            })
-                            await get.symmetricKeyQueue!.add(() => get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256',
-                                crypto.diffieHellman({
-                                    publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!,
-                                }), Buffer.from(config.hmacSHA256s[i]!, 'base64'), hmac, 32)))
-                            mapOfKeys.set(config.prefixes[i]!, get)
-                            logger("APPROVED")
-
-                            try {
-                                if (config.minimalClient)
-                                    await sclient.putObject(`answer/${config.prefixes[i]}`, Buffer.from([0x00]))
-                                else
-                                    await s3.send(new PutObjectCommand({
-                                        Bucket: bucketName, Key: `answer/${config.prefixes[i]}`,
-                                        ACL: 'private', Body: Buffer.from([0x00]),
-                                    }))
-                            } catch { }
-
-                            try {
-                                if (config.minimalClient) {
-                                    await Promise.all([
-                                        sclient.deleteObject(`pkey/${config.prefixes[i]}`).catch(() => { }),
-                                        sclient.deleteObject(`hmacPkey/${config.prefixes[i]}`).catch(() => { }),
-                                    ])
-                                } else {
-                                    await Promise.all([
-                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `pkey/${config.prefixes[i]}` })).catch(() => { }),
-                                        s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: `hmacPkey/${config.prefixes[i]}` })).catch(() => { }),
-                                    ])
                                 }
                             } catch { }
-
-                            signalKeyReady(get)
-                        } catch (e) {
-                            await new Promise<void>((resolve) => setTimeout(resolve, 1000))
+                            await new Promise(r => setTimeout(r, 500))
+                        }
+                        await delObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`)
+                        if (!secondData) {
+                            logger("Timeout/bad payload waiting for pkeyHandshake2", "info")
                             continue
                         }
+                        const secondRandomBuffer = secondData.subarray(0, 16)
+                        const clientPubRaw = secondData.subarray(16, 32)
+                        const secondHmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(secondRandomBuffer).digest()
+                        await delObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
+                        resetKeyReady(get)
+                        const serverPublicKeySend = Buffer.from(get.serverPublicKey.export({ format: 'jwk' }).x!, 'base64url')
+                        await putObj(`pkeyHandshake2A/${config.prefixes[i]}/${uid.toString('hex')}`,
+                            Buffer.concat([secondHmacOfRandomBuffer, serverPublicKeySend]))
 
-                        if (retryNow) {
-                            retryNow = false
-                            await new Promise(r => setTimeout(r, 1000))
-                            continue
-                        }
+                        get.clientPublicKey = crypto.createPublicKey({
+                            key: { kty: 'OKP', crv: 'X25519', x: clientPubRaw.toString('base64url') },
+                            format: 'jwk',
+                        })
+                        get.hmac = secondHmacOfRandomBuffer
+                        get.symmetricKey = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
+                            publicKey: get.clientPublicKey!, privateKey: get.serverPrivateKey!
+                        }), secret, secondHmacOfRandomBuffer, 32))
+
+                        get.tim = Date.now()
+                        mapOfKeys.set(config.prefixes[i]!, get)
+                        signalKeyReady(get)
+                        logger(`Handshake complete for ${config.prefixes[i]}`, "info")
                     }
                 } catch (e) {
-                    await new Promise<void>((resolve) => setTimeout(resolve, 1000))
-                    continue
+                    logger("Handshake error: " + e, "error")
+                    await new Promise(r => setTimeout(r, 1000))
                 }
             }
         })
@@ -950,36 +880,9 @@ if (mode == "http") {
                 }
                 const encryptedChunk = payload.subarray(44)
                 logger("Subarjerk after")
-                let decipher: crypto.DecipherGCM
                 logger("waiting")
                 logger("Waiting done")
-                let bbad = false
-                await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => {
-                    logger("adwdada")
-                    //console.log(mapOfKeys.get(prefix)!.clientPublicKey)
-                    //console.log(mapOfKeys.get(prefix)!.serverPrivateKey)
-                    const compare = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                        publicKey: mapOfKeys.get(prefix)!.clientPublicKey!, privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
-                    }), secretFor(prefix), mapOfKeys.get(prefix)!.hmac!, 32))
-                    if (compare.equals(mapOfKeys.get(prefix)!.symmetricKey!))
-                        decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv)
-                    else
-                        try {
-                            const compare2 = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({
-                                publicKey: mapOfKeys.get(prefix)!.clientPublicKeyOld!, privateKey: mapOfKeys.get(prefix)!.serverPrivateKeyOld!
-                            }), secretFor(prefix), mapOfKeys.get(prefix)!.hmacOld!, 32))
-                            if (mapOfKeys.get(prefix)!.oldSymmetricKey!.equals(compare2))
-                                decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.oldSymmetricKey!, extractIv)
-                            else
-                                bbad = true
-                        } catch (e) {
-                            bbad = true
-                        }
-                })
-                if (bbad) {
-                    logger("WE ARE UNDER ATTACK", "error")
-                    return
-                }
+                const decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv)
                 decipher!.setAuthTag(tag)
                 decipher!.setAAD(payload.subarray(28, 44), { plaintextLength: encryptedChunk.length })
                 const decryptedChunk1 = Buffer.concat([decipher!.update(encryptedChunk), decipher!.final()])
@@ -989,10 +892,6 @@ if (mode == "http") {
                 const dstport = parseInt(things[1]!)
                 const atyp = things[2]!
                 logger("HEY")
-                const ourPublicKey = crypto.createPublicKey({
-                    key: { kty: 'OKP', crv: 'X25519', x: things[4]! }, // serverPublicKey
-                    format: 'jwk',
-                })
                 let clientIv = 0n
                 let clientAIv = 0n
                 const clientIvQueue = new PQueue({ concurrency: 1 })
@@ -1000,33 +899,17 @@ if (mode == "http") {
                 let serverIv = (0n << 96n) - 1n
                 let iv: Buffer
                 const serverIvQueue = new PQueue({ concurrency: 1 })
-                const dh: { dh: Buffer | boolean } = { dh: Buffer.from("") }
                 logger("HEY im logging")
-                logger(things[4]!)
                 logger(things[3]!)
-                await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => { // If a serverPublicKey changes right the moment we drived this key, what happens?
-                    if (ourPublicKey.equals(mapOfKeys.get(prefix)!.serverPublicKey!))
-                        dh.dh = crypto.diffieHellman({
-                            publicKey: crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: things[3]! }, // clientPublicKey
-                                format: 'jwk',
-                            }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
-                        })
-                    else if (ourPublicKey.equals(mapOfKeys.get(prefix)!.serverPublicKeyOld!)) {
-                        dh.dh = crypto.diffieHellman({
-                            publicKey: crypto.createPublicKey({
-                                key: { kty: 'OKP', crv: 'X25519', x: things[3]! }, // clientPublicKey
-                                format: 'jwk',
-                            }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKeyOld!
-                        })
-                    } else
-                        dh.dh = false
+                const dh = crypto.diffieHellman({
+                    publicKey: crypto.createPublicKey({
+                        key: { kty: 'OKP', crv: 'X25519', x: things[3]! }, // clientPublicKey
+                        format: 'jwk',
+                    }), privateKey: mapOfKeys.get(prefix)!.serverPrivateKey!
                 })
-                if (!dh.dh)
-                    return // Well we got an inform that was saying wrong publicKey so we just drop everything
 
-                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, secretFor(prefix), `normal${connectionID}`, 32))
-                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh as Buffer, secretFor(prefix), `ack${connectionID}`, 32))
+                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `normal${connectionID}`, 32))
+                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `ack${connectionID}`, 32))
 
                 logger("THE LENGTH " + usingSymmetricKey1.length)
 
