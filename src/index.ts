@@ -393,7 +393,7 @@ setImmediate(async () => {
                     const randomBuffer = crypto.randomBytes(16)
                     const hmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(randomBuffer).digest()
                     await conn1.lpush(`pkeyHandshake/${config.prefix}`, Buffer.concat([uid, randomBuffer]))
-                    const handshakeAnswer = (await conn1.brpopBuffer(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`, 0))?.[1]!
+                    const handshakeAnswer = (await conn1.brpopBuffer(`pkeyHandshake/${config.prefix}/${uid.toString('hex')}`, 0))?.[1]!
                     if (!handshakeAnswer || handshakeAnswer.length !== 48) {
                         logger("Bad/missing pkeyHandshake2 payload (want 48 bytes), got " + handshakeAnswer?.length, "error")
                         continue
@@ -439,7 +439,7 @@ setImmediate(async () => {
                         const wait2 = Date.now()
                         while (Date.now() - wait2 < 60000) {
                             try {
-                                handshakeAnswer = await getObj(`pkeyHandshake/${config.prefix}}/${uid.toString('hex')}`)
+                                handshakeAnswer = await getObj(`pkeyHandshake/${config.prefix}/${uid.toString('hex')}`)
                                 if (handshakeAnswer.length == 48)
                                     break
                             } catch {
@@ -457,14 +457,14 @@ setImmediate(async () => {
                         }
                         const makeServerBufferHmac = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(handshakeAnswer.subarray(0, 16)).digest()
                         const secondRandomBuffer = crypto.randomBytes(16)
-                        putObj(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw, makeServerBufferHmac]))
+                        await putObj(`pkeyHandshake2/${config.prefix}/${uid.toString('hex')}`, Buffer.concat([secondRandomBuffer, clientPubRaw, makeServerBufferHmac]))
                         const secondHmacOfRandomBuffer = crypto.createHmac("sha256", Buffer.from(config.hmacSHA256, 'base64')).update(secondRandomBuffer).digest()
                         let handshakeAnswer2: Buffer | null = null
                         const wait3 = Date.now()
                         while (Date.now() - wait3 < 60000) {
                             try {
                                 handshakeAnswer2 = await getObj(`pkeyHandshake2A/${config.prefix}/${uid.toString('hex')}`)
-                                if (handshakeAnswer.length == 64)
+                                if (handshakeAnswer2.length == 64)
                                     break
                             } catch {
                                 await new Promise(r => setTimeout(r, 1000))

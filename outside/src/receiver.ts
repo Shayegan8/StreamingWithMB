@@ -655,7 +655,7 @@ if (mode == "http") {
                             const serverBuffer = crypto.randomBytes(16)
                             const serverWillingHmac = crypto.createHmac("sha256", secret).update(serverBuffer).digest()
                             const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
-                            await conn1.lpush(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, Buffer.concat([serverBuffer, hmacOfRandomBuffer]))
+                            await conn1.lpush(`pkeyHandshake/${config.prefixes[i]}/${uid.toString('hex')}`, Buffer.concat([serverBuffer, hmacOfRandomBuffer]))
 
                             const secondData = (await conn1.brpopBuffer(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`, 10))?.[1]
                             if (!secondData || secondData.length !== 80) {
@@ -716,7 +716,7 @@ if (mode == "http") {
                         const serverWillingHmacBuffer = crypto.createHmac("sha256", secret).update(serverRandomBuffer).digest()
                         const hmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(randomBuffer).digest()
                         await delObj(`pkeyHandshake/${config.prefixes[i]}`)
-                        await putObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`, [serverRandomBuffer, hmacOfRandomBuffer])
+                        await putObj(`pkeyHandshake/${config.prefixes[i]}/${uid.toString('hex')}`, Buffer.concat([serverRandomBuffer, hmacOfRandomBuffer]))
 
                         let secondData: Buffer | null = null
                         const wait2 = Date.now()
@@ -732,7 +732,7 @@ if (mode == "http") {
                                 continue
                             }
                         }
-                        await delObj(`pkeyHandshake/${config.prefixes[i]}}/${uid.toString('hex')}`)
+                        await delObj(`pkeyHandshake/${config.prefixes[i]}/${uid.toString('hex')}`)
                         if (!secondData) {
                             logger("Timeout/bad payload waiting for pkeyHandshake2", "info")
                             continue
