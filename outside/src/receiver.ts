@@ -703,12 +703,14 @@ if (mode == "http") {
                             try {
                                 clientData = await getObj(`pkeyHandshake/${config.prefixes[i]}`)
                                 await delObj(`pkeyHandshake/${config.prefixes[i]}`)
+                                await delObj(`pkeyHandshake/${config.prefixes[i]}`)
                                 break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
                                 continue
                             }
                         }
+
                         if (!clientData || clientData.length !== 32) {
                             logger("Timeout/bad payload waiting for pkeyHandshake", "info")
                             continue
@@ -725,13 +727,14 @@ if (mode == "http") {
                         while (Date.now() - wait2 < 60000) {
                             try {
                                 secondData = await getObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
-                                await delObj(`pkeyHandshake/${config.prefixes[i]}`)
+                                await delObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
                                 break
                             } catch {
                                 await new Promise(r => setTimeout(r, 500))
                                 continue
                             }
                         }
+
                         if (!secondData || secondData.length !== 80) {
                             logger("Timeout/bad payload waiting for pkeyHandshake2", "info")
                             continue
@@ -744,7 +747,6 @@ if (mode == "http") {
                         const secondRandomBuffer = secondData.subarray(0, 16)
                         const clientPubRaw = secondData.subarray(16, 48)
                         const secondHmacOfRandomBuffer = crypto.createHmac("sha256", secret).update(secondRandomBuffer).digest()
-                        await delObj(`pkeyHandshake2/${config.prefixes[i]}/${uid.toString('hex')}`)
                         get.key = crypto.generateKeyPairSync('x25519')
                         get.tim = Date.now()
                         mapOfKeys.set(config.prefixes[i]!, get)

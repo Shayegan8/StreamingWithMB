@@ -447,6 +447,7 @@ setImmediate(async () => {
                                 continue
                             }
                         }
+
                         if (!handshakeAnswer || handshakeAnswer.length !== 48) {
                             logger("Bad/missing pkeyHandshake2 payload (want 48 bytes)", "error")
                             continue
