@@ -62,7 +62,8 @@ sequenceDiagram
     Note over C,S: Symmetric key encrypts/decrypts "inform" packets<br/>(destination address, port, SOCKS5 ATYP, Cpk)
 
     C->>C: Derive two additional keys from Cpk: Packet Key + Iterator Key
-    S->>S: Derive the same two keys from Cpk```
+    S->>S: Derive the same two keys from Cpk
+```
 
 ```mermaid
 flowchart LR
@@ -80,7 +81,8 @@ flowchart LR
         O[S3 / Object Storage / CDN]
     end
     B -.-> R
-    B -.-> O```
+    B -.-> O
+```
 
 # About configuration
 Well you can have many prefixes in your server, and each of them have a collections that contain connection properties, and each of them needs a hmacSHA256
