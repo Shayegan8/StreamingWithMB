@@ -64,7 +64,7 @@ sequenceDiagram
     Note over C,S: Symmetric key encrypts/decrypts "inform" packets<br/>(destination address, port, SOCKS5 ATYP, Cpk)
 
     C->>C: Derive two additional keys from Cpk: Packet Key + Iterator Key
-    S->>S: Derive the same two keys from Cpk
+    S->>S: Derive the same two keys (SymmetricKey1 & SymmetricKeyACK) from Cpk
 ```
 
 # Data flow
