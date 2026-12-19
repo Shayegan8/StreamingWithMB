@@ -31,6 +31,57 @@ For encrypting/decrypting inform packets, inform packets showing destination add
 Then after this we need two other symmetric key, for our normal packets, and for iterator that manages bandwidth of normal packets, so we again use diffieHellman function with
 Cpk we know and public key we exchanged in that 5minute interval which exchanges keys, both client and server do that and we have our connection safe.
 
+```mermaid
+sequenceDiagram
+    participant C as Client (SOCKS5 proxy)
+    participant B as Message Bus (Redis / S3)
+    participant S as VPN Server
+
+    Note over C,S: Key exchange runs every 5 minutes
+
+    C->>C: Generate random buffer B_c, compute HMAC(B_c)
+    C->>B: Send B_c + HMAC(B_c)
+    B->>S: Forward
+    S->>S: Verify HMAC(B_c) (timing-safe)
+    S->>S: Generate random buffer B_s, compute HMAC(B_s)
+    S->>B: Send HMAC(B_c) + B_s + HMAC(B_s)
+    B->>C: Forward
+    C->>C: Verify HMAC(B_c) (timing-safe)
+    C->>B: Send HMAC(B_s) + Client Public Key
+    B->>S: Forward
+    S->>S: Verify HMAC(B_s) (timing-safe)
+    S->>B: Send Server Public Key
+    B->>C: Forward
+    Note over C,S: Both sides now have each other's public keys
+
+    C->>C: DH(Client Private, Server Public) → IKM
+    S->>S: DH(Server Private, Client Public) → IKM
+    C->>C: HKDF(IKM, hmacSHA256 seed) → Symmetric Key
+    S->>S: HKDF(IKM, hmacSHA256 seed) → Symmetric Key
+
+    Note over C,S: Symmetric key encrypts/decrypts "inform" packets<br/>(destination address, port, SOCKS5 ATYP, Cpk)
+
+    C->>C: Derive two additional keys from Cpk: Packet Key + Iterator Key
+    S->>S: Derive the same two keys from Cpk```
+
+```mermaid
+flowchart LR
+    U[User application] -->|SOCKS5 / TCP| C[Client proxy]
+    C -->|Encrypted packets| B[(Message Bus)]
+    B -->|Encrypted packets| S[VPN Server]
+    S -->|Plain traffic| T[Target host]
+    T -->|Responses| S
+    S -->|Encrypted responses| B
+    B -->|Encrypted responses| C
+    C -->|SOCKS5 responses| U
+
+    subgraph Bus[Bus options]
+        R[Redis]
+        O[S3 / Object Storage / CDN]
+    end
+    B -.-> R
+    B -.-> O```
+
 # About configuration
 Well you can have many prefixes in your server, and each of them have a collections that contain connection properties, and each of them needs a hmacSHA256
 For example if you have prefixes "0", "adwdadwad", you need to generate two random hmacSHA256 that a client proxy can know it, in hmacSHA256s field in server config
