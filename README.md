@@ -31,6 +31,8 @@ For encrypting/decrypting inform packets, inform packets showing destination add
 Then after this we need two other symmetric key, for our normal packets, and for iterator that manages bandwidth of normal packets, so we again use diffieHellman function with
 Cpk we know and public key we exchanged in that 5minute interval which exchanges keys, both client and server do that and we have our connection safe.
 
+
+# Exchange diagram
 ```mermaid
 sequenceDiagram
     participant C as Client (SOCKS5 proxy)
@@ -65,6 +67,7 @@ sequenceDiagram
     S->>S: Derive the same two keys from Cpk
 ```
 
+# Data flow
 ```mermaid
 flowchart LR
     U[User application] -->|SOCKS5 / TCP| C[Client proxy]
