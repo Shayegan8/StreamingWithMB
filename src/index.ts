@@ -763,10 +763,6 @@ const server = net.createServer((socket) => {
                         if (mode == "redis")
                             inatervo = setInterval(async () => {
                                 const useBand: { band: number } = { band: 0 }
-                                await rttQueue.add(() => {
-                                    useBand.band = max.bandwidth
-                                    rttObject.rtt = Date.now()
-                                })
                                 const msgACK = Buffer.from(`${useBand.band}`, 'binary')
                                 await clientAIvQueue.add(async () => {
                                     const aiv = makeIv12Byte(clientAIv++)
