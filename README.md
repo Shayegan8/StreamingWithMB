@@ -8,11 +8,11 @@ It can be used in production obviously because its cryptographically safe
 
 # Important
 For backpressure and authentication you should use an api like this [https://github.com/Shayegan8/secap](https://github.com/Shayegan8/secap)
-I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway, but authentication is kinda fine)
+I didn't care about this much, so you should make backpressure yourself which can be made up with a simple number and connection closing anyway, but authentication is kinda fine
 
 # More Important
 http mode is not ready yet, its data channel were tested in old commits, maybe i remove it because its not
-Anything special, but other modes are really fine it has forward secrecy, replay attack protection with iv of course ivs cant collide, it has everything provider cant access anydata of yours, it just can block connections
+Anything special, but other modes are really fine it has forward secrecy, replay attack protection with iv of course ivs cant collide, I use incremental technique for iv, provider cant access anydata of yours, it just can block connections
 Also in redis mode whenever you exit, it flushes out your db for NOW, i will make a logic like s3 cleanup for it
 
 # VERY VERY Important
