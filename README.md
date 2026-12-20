@@ -2,7 +2,7 @@
 This is a really simple VPN that uses Redis or AWS S3 Object storage as message bus and routes your traffic through your VPN server with it. It also have http mode, which is assumed you use a cdn for routing it.
 
 # Description
-It's a socks5 proxy (client), It supports TCP with Ipv4 now, In future i will add udp associate and Ipv6 too if this gets famous.
+It's a socks5 proxy (client), It supports TCP with Ipv4 now, In future i will add Ipv6 too if this gets famous.
 You can have "s3" and "redis" modes for now, I made this for personal use, but as described in bottom
 It can be used in production obviously because its cryptographically safe
 
