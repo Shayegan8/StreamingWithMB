@@ -1109,6 +1109,7 @@ const server = net.createServer((socket) => {
                         server_reply1.set([127, 0, 0, 1], 4)
                         server_reply1.writeUInt16BE(udpListener.address().port, 8)
                         socket.write(server_reply1)
+                        logger(`UDP ASSOCIATION done for ${connectionID} with ${DSTADDR} destination`, "info")
                         udpListener.on('message', async (m, _) => { // Front api should handle this but we have this too
                             if (m[2] != 0x00) {
                                 logger(`This proxy dosent support FRAG != 0x00, ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
