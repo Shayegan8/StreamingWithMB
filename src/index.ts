@@ -10,6 +10,7 @@ import { buildQueryString } from '@smithy/querystring-builder'
 import { Impit } from 'impit'
 import { Readable } from 'stream'
 import { HttpResponse } from '@smithy/protocol-http'
+import dgram from 'node:dgram'
 const mode = config.mode
 
 const impit = new Impit({ browser: 'chrome' })
@@ -84,6 +85,29 @@ const s3g = makeS3()
 
 function uuidToBuffer(uuid: string) {
     return Buffer.from(uuid.replace(/-/g, ''), 'hex');
+}
+
+function getUdpHandle(sock: any): {
+    recvStart(): number;
+    recvStop(): number;
+    bind(ip: string, port: number, flags: number): number;
+    bind6(ip: string, port: number, flags: number): number;
+    send(req: unknown, list: Buffer[], count: number, port: number, ip: string, hasCallback: boolean): number;
+    close(callback?: () => void): void;
+    getpeername(out: Record<string, unknown>): number;
+    getsockname(out: Record<string, unknown>): number;
+    setTTL(ttl: number): number;
+    setBroadcast(flag: number): number;
+    setMulticastTTL(ttl: number): number;
+    setMulticastLoopback(flag: number): number;
+    addMembership(multicastAddr: string, interfaceAddr?: string): number;
+    dropMembership(multicastAddr: string, interfaceAddr?: string): number;
+    fd: number;
+} {
+    const stateSymbol = Object.getOwnPropertySymbols(sock).find(
+        (sym) => sym.description === 'state symbol'
+    );
+    return sock[stateSymbol!]?.handle;
 }
 
 const getObj = async (k: string) => {
@@ -602,26 +626,394 @@ const server = net.createServer((socket) => {
                 }
                 DSTPORT = data.readUInt16BE(portOffset)
                 const ATYP = data[3]
+                const CMD = data[1]
                 logger(`ATYP: ${Buffer.from(ATYP.toString()).toString('binary')}, Address: ${DSTADDR}:${DSTPORT}`, "info")
-                logger(`CMD: ${Buffer.from(data[1]!.toString()).toString('binary')}`, "info")
-                switch (data[1]) { // cmd
-                    case 0x01: // CONNECT
-                        let pqueue = new PQueue({ concurrency: 1 })
-                        let buff: Buffer[] = []
-                        let timejerk: NodeJS.Timeout
-                        let rttObject = { rtt: 0 }
-                        const rttQueue = new PQueue({ concurrency: 1 })
-                        let max = { bandwidth: 512 * 1024 }
-                        let inSeq = "0"
-                        let inatervo: NodeJS.Timeout | null
-                        let clientIv = 0n
-                        let clientAIv = 0n
-                        const clientIvQueue = new PQueue({ concurrency: 1 })
-                        const clientAIvQueue = new PQueue({ concurrency: 1 })
-                        let serverIv = (0n << 96n) - 1n
-                        const serverIVQueue = new PQueue({ concurrency: 1 })
-                        let keysReady!: () => void
-                        const keysReadyP = new Promise<void>(r => keysReady = r)
+                logger(`CMD: ${CMD}`, "info")
+                // We have CONNECT and UDP ASSOCIATION 
+                let pqueue = new PQueue({ concurrency: 1 })
+                let buff: Buffer[] = []
+                let timejerk: NodeJS.Timeout
+                let rttObject = { rtt: 0 }
+                const rttQueue = new PQueue({ concurrency: 1 })
+                let max = { bandwidth: 512 * 1024 }
+                let inSeq = "0"
+                let inatervo: NodeJS.Timeout | null
+                let clientIv = 0n
+                let clientAIv = 0n
+                const clientIvQueue = new PQueue({ concurrency: 1 })
+                const clientAIvQueue = new PQueue({ concurrency: 1 })
+                let serverIv = (0n << 96n) - 1n
+                const serverIVQueue = new PQueue({ concurrency: 1 })
+                const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519')
+                let connectionID = crypto.randomUUID()
+                await keyReady()
+                let msgg: Buffer
+                const dh: { dh: Buffer } = { dh: Buffer.from("") }
+                let usingSymmetricKey1: Buffer
+                let usingSymmetricKeyACK: Buffer
+                await serverPublicPKeyQueue.add(() => {
+                    msgg = Buffer.from(`${DSTADDR},${DSTPORT},${ATYP},${publicKey.export({ format: 'jwk' }).x!}`)
+                    dh.dh = crypto.diffieHellman({
+                        publicKey: serverPublicPKey, privateKey: privateKey
+                    })
+                    usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), `normal${connectionID}`, 32))
+                    usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), `ack${connectionID}`, 32))
+                })
+                let cipher: crypto.CipherCCM
+                const siv = crypto.randomBytes(12)
+                await symmetricKeyQueue.add(() => {
+                    cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey!, siv)
+                })
+                cipher!.setAAD(uuidToBuffer(connectionID), {
+                    plaintextLength: msgg!.byteLength
+                })
+                const encryptedMsg = Buffer.concat([cipher!.update(msgg!), cipher!.final()])
+                const tag = cipher!.getAuthTag()
+                if (mode == "http") {
+                    const shit = Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])
+                    for (let i = 0; i != 20; i++) {
+                        const req = await impit.fetch(`https://${config.hostname}/inform`, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/octet-stream',
+                                'Content-Length': `${shit.length}`
+                            },
+                            body: shit
+                        })
+
+                        if (req.status == 203) {
+                            await new Promise<void>((resolve) => setTimeout(resolve, 100))
+                            continue
+                        } else {
+                            break
+                        }
+                    }
+                } else if (mode == "redis") {
+                    await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])))
+                } else {
+                    const key = crypto.randomBytes(10).toString('hex')
+                    await putObj(`${config.prefix}/informs/${key}`, Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])).catch((reason) => {
+                        logger(`Problem with pushing informing ${connectionID}:${DSTADDR}:${DSTPORT} ${reason}`, "error")
+                    })
+                }
+                let outSeq = "0"
+                let udpListener: dgram.Socket
+                if (mode == "redis")
+                    inatervo = setInterval(async () => {
+                        const useBand: { band: number } = { band: 0 }
+                        await rttQueue.add(() => {
+                            useBand.band = max.bandwidth
+                        })
+                        const msgACK = Buffer.from(`${useBand.band}`, 'binary')
+                        await clientAIvQueue.add(async () => {
+                            const aiv = makeIv12Byte(clientAIv++)
+                            const cipherACK = crypto.createCipheriv("aes-256-gcm", usingSymmetricKeyACK, aiv)
+                            const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
+                            const tagACK = cipherACK.getAuthTag()
+                            await redisOp((c) => c!.lpush(`${config.prefix}/ack,${connectionID}`, Buffer.concat([aiv, tagACK, encryptedMsgACK])))
+
+                        })
+                    }, 1000)
+                let blconn: Redis
+
+                const ctl = new AbortController()
+                if (mode == "redis")
+                    blconn = makeRedis()
+
+                let pinger: NodeJS.Timeout | null
+                if (mode == "redis" && config.pingAllT)
+                    pinger = setInterval(async () => {
+                        try {
+                            await blconn!.ping()
+                        } catch (e) {
+                            logger("pinger: " + e, "info")
+                            clearInterval(pinger!)
+                            clearInterval(inatervo!)
+                            clearImmediate(imedo)
+                            if (CMD == 0x03)
+                                udpListener?.disconnect()
+                            socket.end()
+                        }
+                    }, 10000)
+
+                socket.on('error', (e) => {
+                    if (CMD == 0x03)
+                        udpListener?.disconnect()
+                    logger(`Client error: ${e as any}`, "error")
+                    if (pinger)
+                        clearInterval(pinger)
+                    if (inatervo)
+                        clearInterval(inatervo)
+                    clearImmediate(imedo)
+                    if (blconn)
+                        blconn.quit().catch(() => { })
+                })
+
+                socket.on('timeout', () => {
+                    if (CMD == 0x03)
+                        udpListener?.disconnect()
+                    if (pinger)
+                        clearInterval(pinger)
+                    if (inatervo)
+                        clearInterval(inatervo)
+                    clearImmediate(imedo)
+                    if (blconn)
+                        blconn.quit().catch(() => { })
+                })
+
+                socket.on('end', async () => {
+                    if (CMD == 0x03)
+                        udpListener?.disconnect()
+                    ctl.abort()
+                    await pqueue.add(async () => {
+                        logger(`Sending half close signal to proxy,${connectionID}:${DSTADDR}:${DSTPORT}`, "info")
+                        const msg = Buffer.from('end', 'binary')
+                        await clientIvQueue.add(async () => {
+                            const iv = makeIv12Byte(clientIv)
+                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                            const tag = cipher.getAuthTag()
+                            if (mode == "http") {
+                                httpAborter?.abort()
+                                const shit = Buffer.concat([iv, tag, encryptedMsg])
+                                await impit.fetch(`https://${config.hostname}/end`, {
+                                    method: 'POST',
+                                    headers: {
+                                        'cd': connectionID,
+                                        'Content-Type': 'application/octet-stream',
+                                        'Content-Length': `${shit.length}`
+                                    },
+                                    body: shit
+                                })
+                            } else if (mode == "redis") {
+                                redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                            } else {
+                                try {
+                                    await putObj(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                    await putObj(`${config.prefix}/dead/${connectionID}`, "0")
+                                } catch (e) {
+                                    logger(`Problem within ${connectionID}:${DSTADDR}:${DSTPORT} => \n` + e as any, "error")
+                                }
+                            }
+                        })
+                        if (pinger)
+                            clearInterval(pinger)
+                        if (inatervo)
+                            clearInterval(inatervo)
+                        clearImmediate(imedo)
+                        if (mode == "s3")
+                            ctl.abort()
+                        if (blconn)
+                            blconn.quit().catch((e) => {
+                                logger(e as any, "error")
+                            })
+                    })
+                })
+
+                if (mode == "redis")
+                    blconn!.on('error', () => {
+                        logger("blconn error event: " + connectionID, "error")
+                        clearInterval(pinger!)
+                        clearInterval(inatervo!)
+                        clearImmediate(imedo)
+                        blconn!.disconnect(false)
+                        if (CMD == 0x03)
+                            udpListener?.disconnect()
+                        socket.end()
+                    })
+
+                const imedo = setImmediate(async () => {
+                    while (!ctl.signal.aborted) {
+                        try {
+                            let response: ArrayBuffer | Uint8Array<ArrayBufferLike> | undefined
+                            if (blconn)
+                                response = (await blconn.brpopBuffer(`${config.prefix}/appserver,${connectionID}/${outSeq}`, 0))?.[1]
+                            else if (mode == "s3") {
+                                response = await popperBuffer(`${config.prefix}/appserver,${connectionID}/${outSeq}`, config.prefix, connectionID, ctl, usingSymmetricKey1)
+                            } else { // https -> http
+                                const useBand: { band: number } = { band: max.bandwidth }
+                                await rttQueue.add(() => rttObject.rtt = Date.now())
+                                const res = await impit.fetch(`http://${config.hostname}:8000/dc`, {
+                                    method: "GET",
+                                    headers: {
+                                        'cd': connectionID,
+                                        'bd': `${useBand.band}`,
+                                    }
+                                })
+
+                                if (!res.ok)
+                                    ctl.abort()
+                                response = Buffer.from(await res.arrayBuffer())
+                                if (!response.length) {
+                                    await new Promise<void>((resolve) => {
+                                        setTimeout(resolve, 500)
+                                    })
+                                    continue
+                                }
+                            }
+                            if (!response?.length) {
+                                logger(`server chunk for ${connectionID}:${DSTADDR}:${DSTPORT} is null`, "info")
+                                if (pinger)
+                                    clearInterval(pinger)
+                                if (inatervo)
+                                    clearInterval(inatervo)
+                                clearImmediate(imedo)
+                                if (blconn)
+                                    blconn.quit().catch(() => { })
+                                if (mode == "s3") {
+                                    ctl.abort()
+                                } else if (mode == "redis") {
+                                    await clientIvQueue.add(() => {
+                                        const msg = Buffer.from('end', 'binary')
+                                        const iv = makeIv12Byte(clientIv++)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                        const tag = cipher.getAuthTag();
+                                        redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    })
+                                }
+                                if (CMD == 0x03)
+                                    udpListener?.disconnect()
+                                socket.end()
+                                break
+                            }
+                            bandwidthChange(rttObject, config.prefix, rttQueue, max, connectionID, DSTADDR, inSeq, `${DSTPORT}`, response)
+                            const extractIv = response!.subarray(0, 12)
+                            let endit = false
+                            await serverIVQueue.add(() => {
+                                if (makeIv12Byte(serverIv).equals(extractIv))
+                                    serverIv -= 1n
+                                else
+                                    endit = true
+                            })
+                            if (endit) {
+                                logger(`This iv isnt fine for ${connectionID}:${DSTADDR}:${DSTPORT}, this might be an attack attempt`, "error")
+                                if (pinger)
+                                    clearInterval(pinger)
+                                if (inatervo)
+                                    clearInterval(inatervo)
+                                clearImmediate(imedo)
+                                if (blconn)
+                                    blconn.quit().catch(() => { })
+                                if (mode == "s3") {
+                                    ctl.abort()
+                                } else if (mode == "redis") {
+                                    await clientIvQueue.add(() => {
+                                        const msg = Buffer.from('end', 'binary')
+                                        const iv = makeIv12Byte(clientIv++)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                        const tag = cipher.getAuthTag();
+                                        redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    })
+                                }
+                                if (CMD == 0x03)
+                                    udpListener?.disconnect()
+                                socket.end()
+                                break
+                            }
+                            const tag = response!.subarray(12, 28)
+                            const encryptedChunk = response!.subarray(28)
+                            const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey1, extractIv)
+                            decipher.setAuthTag(tag)
+                            let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
+                            let version: string | null
+                            version = decryptedChunk.subarray(0, 10).toString('hex')
+                            outSeq = version
+                            const realMsg = decryptedChunk.subarray(10)
+                            if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
+                                logger(`server chunk for${connectionID}:${DSTADDR}:${DSTPORT} is null`, "info")
+                                if (pinger)
+                                    clearInterval(pinger)
+                                if (inatervo)
+                                    clearInterval(inatervo)
+                                clearImmediate(imedo)
+                                if (blconn)
+                                    blconn.quit().catch(() => { })
+                                if (mode == "s3") {
+                                    ctl.abort()
+                                } else {
+                                    clientIvQueue.add(() => {
+                                        const msg = Buffer.from('end', 'binary')
+                                        const iv = makeIv12Byte(clientIv++)
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                        const tag = cipher.getAuthTag();
+                                        redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    })
+                                }
+                                if (CMD == 0x03)
+                                    udpListener?.disconnect()
+                                socket.end()
+                                break
+                            }
+                            decryptedChunk = realMsg
+                            CMD == 0x01 ? socket?.write(decryptedChunk) : udpListener.send(decryptedChunk, udpListener.address().port, udpListener.address().address)
+                        } catch (error) {
+                            logger(error as any, "error")
+                            if (mode == "redis") {
+                                clearInterval(pinger!)
+                                clientIvQueue.add(() => {
+                                    const msg = Buffer.from('end', 'binary')
+                                    const iv = makeIv12Byte(clientIv++)
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                    const tag = cipher.getAuthTag()
+                                    redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                })
+                            } else if (mode == "s3") {
+                                await clientIvQueue.add(async () => {
+                                    try {
+                                        const iv = makeIv12Byte(clientIv++)
+                                        const msg = Buffer.from('end', 'binary')
+                                        const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                        const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                        const tag = cipher.getAuthTag()
+                                        if (config.minimalClient) {
+                                            await sclient.putObject(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
+                                        } else {
+                                            await s3g.send(new PutObjectCommand({
+                                                Bucket: bucketName,
+                                                Key: `${config.prefix}/proxy,${connectionID}/${inSeq}`,
+                                                ACL: 'private',
+                                                Body: Buffer.concat([iv, tag, encryptedMsg]),
+                                            }))
+                                        }
+                                    } catch (e) {
+                                        logger("Problem with s3g " + e, "error")
+                                    }
+                                })
+                            } else {
+                                await clientIvQueue.add(async () => {
+                                    const msg = Buffer.from('end', 'binary')
+                                    const iv = makeIv12Byte(clientIv++)
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                    const tag = cipher.getAuthTag()
+                                    const shit = Buffer.concat([iv, tag, encryptedMsg])
+                                    await impit.fetch(`https://${config.hostname}/end`, {
+                                        method: 'POST',
+                                        headers: {
+                                            'cd': connectionID,
+                                            'Content-Type': 'application/octet-stream',
+                                            'Content-Length': `${shit.length}`
+                                        },
+                                        body: shit
+                                    })
+                                })
+                            }
+                            if (inatervo)
+                                clearInterval(inatervo)
+                            clearImmediate(imedo)
+                            if (CMD == 0x03)
+                                udpListener?.disconnect()
+                            socket.end()
+                            break
+                        }
+                    }
+                })
+                switch (CMD) {
+                    case 0x01:
                         socket.on('data', (data: Buffer) => {
                             if (timejerk)
                                 clearTimeout(timejerk)
@@ -630,7 +1022,6 @@ const server = net.createServer((socket) => {
                             })
                             socket.pause()
                             timejerk = setTimeout(async () => {
-                                await keysReadyP
                                 pqueue.add(async () => {
                                     let msg: Buffer<ArrayBuffer> | null
                                     let newVersion: Buffer
@@ -699,7 +1090,6 @@ const server = net.createServer((socket) => {
                                 }).finally(() => socket.resume())
                             }, 100)
                         })
-                        let connectionID = crypto.randomUUID()
                         const server_reply = Buffer.alloc(10)
                         server_reply[0] = 0x05 // VER
                         server_reply[1] = 0x00 // REP
@@ -707,356 +1097,51 @@ const server = net.createServer((socket) => {
                         server_reply[3] = 0x01 // others are 0 meaning im telling the local server is listening on localhost, which is not (127.0.0.1)
                         socket.write(server_reply)
                         logger(`CONNECT done for ${connectionID} with ${DSTADDR} destination`, "info")
-                        const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519')
-                        let msg: Buffer
-                        const dh: { dh: Buffer } = { dh: Buffer.from("") }
-                        let usingSymmetricKey1: Buffer
-                        let usingSymmetricKeyACK: Buffer
-                        await keyReady()
-                        await serverPublicPKeyQueue.add(() => {
-                            msg = Buffer.from(`${DSTADDR},${DSTPORT},${ATYP},${publicKey.export({ format: 'jwk' }).x!}`)
-                            dh.dh = crypto.diffieHellman({
-                                publicKey: serverPublicPKey, privateKey: privateKey
-                            })
-                            usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), `normal${connectionID}`, 32))
-                            usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh, Buffer.from(config.hmacSHA256, 'base64'), `ack${connectionID}`, 32))
-                            keysReady()
-                        })
-                        let cipher: crypto.CipherCCM
-                        const siv = crypto.randomBytes(12)
-                        await symmetricKeyQueue.add(() => {
-                            cipher = crypto.createCipheriv("aes-256-gcm", symmetricKey!, siv)
-                        })
-                        cipher!.setAAD(uuidToBuffer(connectionID), {
-                            plaintextLength: msg!.byteLength
-                        })
-                        const encryptedMsg = Buffer.concat([cipher!.update(msg!), cipher!.final()])
-                        const tag = cipher!.getAuthTag()
-                        if (mode == "http") {
-                            const shit = Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])
-                            for (let i = 0; i != 20; i++) {
-                                const req = await impit.fetch(`https://${config.hostname}/inform`, {
-                                    method: 'POST',
-                                    headers: {
-                                        'Content-Type': 'application/octet-stream',
-                                        'Content-Length': `${shit.length}`
-                                    },
-                                    body: shit
-                                })
-
-                                if (req.status == 203) {
-                                    await new Promise<void>((resolve) => setTimeout(resolve, 100))
-                                    continue
+                        break
+                    case 0x03:
+                        udpListener = dgram.createSocket('udp4')
+                        udpListener.bind(0, '127.0.0.1')
+                        const server_reply1 = Buffer.alloc(10)
+                        server_reply1[0] = 0x05 // VER
+                        server_reply1[1] = 0x00 // REP
+                        server_reply1[2] = 0x00 // RSV
+                        server_reply1[3] = 0x01
+                        server_reply1.set([127, 0, 0, 1], 4)
+                        server_reply1.writeUInt16BE(udpListener.address().port, 8)
+                        socket.write(server_reply1)
+                        udpListener.on('message', async (m, _) => { // Front api should handle this but we have this too
+                            if (m[2] != 0x00) {
+                                logger(`This proxy dosent support FRAG != 0x00, ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
+                                return
+                            }
+                            getUdpHandle(udpListener).recvStop()
+                            let newVersion: Buffer
+                            const preMsg = Buffer.alloc(10 + 16 + m.length)
+                            await clientIvQueue.add(async () => {
+                                const iv = makeIv12Byte(clientIv++)
+                                const jerk = crypto.randomBytes(10)
+                                newVersion = jerk
+                                jerk.copy(preMsg, 0)
+                                m.copy(preMsg, 10)
+                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
+                                const encryptedMsg = Buffer.concat([cipher.update(preMsg), cipher.final()])
+                                const tag = cipher.getAuthTag()
+                                if (mode == "redis") {
+                                    await rttQueue.add(() => rttObject.rtt = Date.now())
+                                    await redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
+                                    inSeq = newVersion!.toString('hex')
                                 } else {
-                                    break
-                                }
-                            }
-
-                        } else if (mode == "redis") {
-                            await redisOp((c) => c!.lpush(`inform${config.prefix}`, Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])))
-                        } else {
-                            const key = crypto.randomBytes(10).toString('hex')
-                            await putObj(`${config.prefix}/informs/${key}`, Buffer.concat([siv, tag, uuidToBuffer(connectionID), encryptedMsg])).catch((reason) => {
-                                logger(`Problem with pushing informing ${connectionID}:${DSTADDR}:${DSTPORT} ${reason}`, "error")
-                            })
-                        }
-                        if (mode == "redis")
-                            inatervo = setInterval(async () => {
-                                const useBand: { band: number } = { band: 0 }
-                                await rttQueue.add(() => {
-                                    useBand.band = max.bandwidth
-                                })
-                                const msgACK = Buffer.from(`${useBand.band}`, 'binary')
-                                await clientAIvQueue.add(async () => {
-                                    const aiv = makeIv12Byte(clientAIv++)
-                                    const cipherACK = crypto.createCipheriv("aes-256-gcm", usingSymmetricKeyACK, aiv)
-                                    const encryptedMsgACK = Buffer.concat([cipherACK.update(msgACK), cipherACK.final()])
-                                    const tagACK = cipherACK.getAuthTag()
-                                    await redisOp((c) => c!.lpush(`${config.prefix}/ack,${connectionID}`, Buffer.concat([aiv, tagACK, encryptedMsgACK])))
-
-                                })
-                            }, 1000)
-                        let blconn: Redis
-
-                        const ctl = new AbortController()
-                        if (mode == "redis")
-                            blconn = makeRedis()
-
-                        let pinger: NodeJS.Timeout | null
-                        if (mode == "redis" && config.pingAllT)
-                            pinger = setInterval(async () => {
-                                try {
-                                    await blconn!.ping()
-                                } catch (e) {
-                                    logger("pinger: " + e, "info")
-                                    clearInterval(pinger!)
-                                    clearInterval(inatervo!)
-                                    clearImmediate(imedo)
-                                    socket.end()
-                                }
-                            }, 10000)
-
-                        socket.on('error', (e) => {
-                            logger(`Client error: ${e as any}`, "error")
-                            if (pinger)
-                                clearInterval(pinger)
-                            if (inatervo)
-                                clearInterval(inatervo)
-                            clearImmediate(imedo)
-                            if (blconn)
-                                blconn.quit().catch(() => { })
-                        })
-
-                        socket.on('timeout', () => {
-                            if (pinger)
-                                clearInterval(pinger)
-                            if (inatervo)
-                                clearInterval(inatervo)
-                            clearImmediate(imedo)
-                            if (blconn)
-                                blconn.quit().catch(() => { })
-                        })
-
-                        socket.on('end', async () => {
-                            await keysReadyP
-                            ctl.abort()
-                            await pqueue.add(async () => {
-                                logger(`Sending half close signal to proxy,${connectionID}:${DSTADDR}:${DSTPORT}`, "info")
-                                const msg = Buffer.from('end', 'binary')
-                                await clientIvQueue.add(async () => {
-                                    const iv = makeIv12Byte(clientIv)
-                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                    const tag = cipher.getAuthTag()
-                                    if (mode == "http") {
-                                        httpAborter?.abort()
-                                        const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                        await impit.fetch(`https://${config.hostname}/end`, {
-                                            method: 'POST',
-                                            headers: {
-                                                'cd': connectionID,
-                                                'Content-Type': 'application/octet-stream',
-                                                'Content-Length': `${shit.length}`
-                                            },
-                                            body: shit
-                                        })
-                                    } else if (mode == "redis") {
-                                        redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                    } else {
-                                        try {
-                                            await putObj(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                            await putObj(`${config.prefix}/dead/${connectionID}`, "0")
-                                        } catch (e) {
-                                            logger(`Problem within ${connectionID}:${DSTADDR}:${DSTPORT} => \n` + e as any, "error")
-                                        }
-                                    }
-                                })
-                                if (pinger)
-                                    clearInterval(pinger)
-                                if (inatervo)
-                                    clearInterval(inatervo)
-                                clearImmediate(imedo)
-                                if (mode == "s3")
-                                    ctl.abort()
-                                if (blconn)
-                                    blconn.quit().catch((e) => {
-                                        logger(e as any, "error")
+                                    await rttQueue.add(() => rttObject.rtt = Date.now())
+                                    await putObj(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])).catch((e) => {
+                                        logger(`Problem with pushing batch after informing for ${connectionID}:${DSTADDR}:${DSTPORT} => \n` + e as any, "error")
                                     })
-                            })
-                        })
-
-                        if (mode == "redis")
-                            blconn!.on('error', () => {
-                                logger("blconn error event: " + connectionID, "error")
-                                clearInterval(pinger!)
-                                clearInterval(inatervo!)
-                                clearImmediate(imedo)
-                                blconn!.disconnect(false)
-                                socket.end()
-                            })
-
-                        let outSeq = "0"
-                        const imedo = setImmediate(async () => {
-                            while (!ctl.signal.aborted) {
-                                try {
-                                    let response: ArrayBuffer | Uint8Array<ArrayBufferLike> | undefined
-                                    if (blconn)
-                                        response = (await blconn.brpopBuffer(`${config.prefix}/appserver,${connectionID}/${outSeq}`, 0))?.[1]
-                                    else if (mode == "s3") {
-                                        response = await popperBuffer(`${config.prefix}/appserver,${connectionID}/${outSeq}`, config.prefix, connectionID, ctl, usingSymmetricKey1)
-                                    } else { // https -> http
-                                        const useBand: { band: number } = { band: max.bandwidth }
-                                        await rttQueue.add(() => rttObject.rtt = Date.now())
-                                        const res = await impit.fetch(`http://${config.hostname}:8000/dc`, {
-                                            method: "GET",
-                                            headers: {
-                                                'cd': connectionID,
-                                                'bd': `${useBand.band}`,
-                                            }
-                                        })
-
-                                        if (!res.ok)
-                                            ctl.abort()
-                                        response = Buffer.from(await res.arrayBuffer())
-                                        if (!response.length) {
-                                            await new Promise<void>((resolve) => {
-                                                setTimeout(resolve, 500)
-                                            })
-                                            continue
-                                        }
-                                    }
-                                    if (!response?.length) {
-                                        logger(`server chunk for ${connectionID}:${DSTADDR}:${DSTPORT} is null`, "info")
-                                        if (pinger)
-                                            clearInterval(pinger)
-                                        if (inatervo)
-                                            clearInterval(inatervo)
-                                        clearImmediate(imedo)
-                                        if (blconn)
-                                            blconn.quit().catch(() => { })
-                                        if (mode == "s3") {
-                                            ctl.abort()
-                                        } else if (mode == "redis") {
-                                            await clientIvQueue.add(() => {
-                                                const msg = Buffer.from('end', 'binary')
-                                                const iv = makeIv12Byte(clientIv++)
-                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                                const tag = cipher.getAuthTag();
-                                                redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                            })
-                                        }
-                                        socket.end()
-                                        break
-                                    }
-                                    bandwidthChange(rttObject, config.prefix, rttQueue, max, connectionID, DSTADDR, inSeq, `${DSTPORT}`, response)
-                                    const extractIv = response!.subarray(0, 12)
-                                    let endit = false
-                                    await serverIVQueue.add(() => {
-                                        if (makeIv12Byte(serverIv).equals(extractIv))
-                                            serverIv -= 1n
-                                        else
-                                            endit = true
+                                    rttQueue.add(() => {
+                                        logger(`It took ${Date.now() - rttObject.rtt}ms for pushing batch`, "info")
                                     })
-                                    if (endit) {
-                                        logger(`This iv isnt fine for ${connectionID}:${DSTADDR}:${DSTPORT}, this might be an attack attempt`, "error")
-                                        if (pinger)
-                                            clearInterval(pinger)
-                                        if (inatervo)
-                                            clearInterval(inatervo)
-                                        clearImmediate(imedo)
-                                        if (blconn)
-                                            blconn.quit().catch(() => { })
-                                        if (mode == "s3") {
-                                            ctl.abort()
-                                        } else if (mode == "redis") {
-                                            await clientIvQueue.add(() => {
-                                                const msg = Buffer.from('end', 'binary')
-                                                const iv = makeIv12Byte(clientIv++)
-                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                                const tag = cipher.getAuthTag();
-                                                redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                            })
-                                        }
-                                        socket.end()
-                                        break
-                                    }
-                                    const tag = response!.subarray(12, 28)
-                                    const encryptedChunk = response!.subarray(28)
-                                    const decipher = crypto.createDecipheriv("aes-256-gcm", usingSymmetricKey1, extractIv)
-                                    decipher.setAuthTag(tag)
-                                    let decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
-                                    let version: string | null
-                                    version = decryptedChunk.subarray(0, 10).toString('hex')
-                                    outSeq = version
-                                    const realMsg = decryptedChunk.subarray(10)
-                                    if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
-                                        logger(`server chunk for${connectionID}:${DSTADDR}:${DSTPORT} is null`, "info")
-                                        if (pinger)
-                                            clearInterval(pinger)
-                                        if (inatervo)
-                                            clearInterval(inatervo)
-                                        clearImmediate(imedo)
-                                        if (blconn)
-                                            blconn.quit().catch(() => { })
-                                        if (mode == "s3") {
-                                            ctl.abort()
-                                        } else {
-                                            clientIvQueue.add(() => {
-                                                const msg = Buffer.from('end', 'binary')
-                                                const iv = makeIv12Byte(clientIv++)
-                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                                const tag = cipher.getAuthTag();
-                                                redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                            })
-                                        }
-                                        socket.end()
-                                        break
-                                    }
-                                    decryptedChunk = realMsg
-                                    socket?.write(decryptedChunk)
-                                } catch (error) {
-                                    logger(error as any, "error")
-                                    if (mode == "redis") {
-                                        clearInterval(pinger!)
-                                        clientIvQueue.add(() => {
-                                            const msg = Buffer.from('end', 'binary')
-                                            const iv = makeIv12Byte(clientIv++)
-                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag()
-                                            redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
-                                        })
-                                    } else if (mode == "s3") {
-                                        await clientIvQueue.add(async () => {
-                                            try {
-                                                const iv = makeIv12Byte(clientIv++)
-                                                const msg = Buffer.from('end', 'binary')
-                                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                                const tag = cipher.getAuthTag()
-                                                if (config.minimalClient) {
-                                                    await sclient.putObject(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg]))
-                                                } else {
-                                                    await s3g.send(new PutObjectCommand({
-                                                        Bucket: bucketName,
-                                                        Key: `${config.prefix}/proxy,${connectionID}/${inSeq}`,
-                                                        ACL: 'private',
-                                                        Body: Buffer.concat([iv, tag, encryptedMsg]),
-                                                    }))
-                                                }
-                                            } catch (e) {
-                                                logger("Problem with s3g " + e, "error")
-                                            }
-                                        })
-                                    } else {
-                                        await clientIvQueue.add(async () => {
-                                            const msg = Buffer.from('end', 'binary')
-                                            const iv = makeIv12Byte(clientIv++)
-                                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, iv)
-                                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                            const tag = cipher.getAuthTag()
-                                            const shit = Buffer.concat([iv, tag, encryptedMsg])
-                                            await impit.fetch(`https://${config.hostname}/end`, {
-                                                method: 'POST',
-                                                headers: {
-                                                    'cd': connectionID,
-                                                    'Content-Type': 'application/octet-stream',
-                                                    'Content-Length': `${shit.length}`
-                                                },
-                                                body: shit
-                                            })
-                                        })
-                                    }
-                                    if (inatervo)
-                                        clearInterval(inatervo)
-                                    clearImmediate(imedo)
-                                    socket.end()
-                                    break
+                                    inSeq = newVersion!.toString('hex')
                                 }
-                            }
+                            })
+                            getUdpHandle(udpListener).recvStart()
                         })
                         break
                     default:
@@ -1084,8 +1169,6 @@ process.on('uncaughtException', (error) => {
 const finishCallback = async () => {
     logger("Stopping the server", "info")
     server.close()
-    if (mode == "http")
-        return
     if (conn) {
         logger("Flushing all", "info")
         await conn.flushdb()

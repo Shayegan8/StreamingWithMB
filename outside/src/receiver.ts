@@ -8,6 +8,7 @@ import { S3Client as S3Light } from '@bradenmacdonald/s3-lite-client'
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import https from 'https'
 import http from 'http'
+import dgram from 'node:dgram'
 
 import config from "../config.json" with {type: 'json'}
 
@@ -573,6 +574,29 @@ if (mode == "http") {
         else await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: k }))
     }
 
+    function getUdpHandle(sock: any): {
+        recvStart(): number;
+        recvStop(): number;
+        bind(ip: string, port: number, flags: number): number;
+        bind6(ip: string, port: number, flags: number): number;
+        send(req: unknown, list: Buffer[], count: number, port: number, ip: string, hasCallback: boolean): number;
+        close(callback?: () => void): void;
+        getpeername(out: Record<string, unknown>): number;
+        getsockname(out: Record<string, unknown>): number;
+        setTTL(ttl: number): number;
+        setBroadcast(flag: number): number;
+        setMulticastTTL(ttl: number): number;
+        setMulticastLoopback(flag: number): number;
+        addMembership(multicastAddr: string, interfaceAddr?: string): number;
+        dropMembership(multicastAddr: string, interfaceAddr?: string): number;
+        fd: number;
+    } {
+        const stateSymbol = Object.getOwnPropertySymbols(sock).find(
+            (sym) => sym.description === 'state symbol'
+        );
+        return sock[stateSymbol!]?.handle;
+    }
+
     const makeRedis = () => config.tls == "" ? new Redis(config.connstring, {
         maxRetriesPerRequest: null,
         keepAlive: 10000
@@ -607,7 +631,7 @@ if (mode == "http") {
         waiters?: Array<() => void>,
         tim?: number,
         hmac?: Buffer,
-        sockets?: Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>,
+        sockets?: Map<string, { socket: Socket | dgram.Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>,
         seenInformsQueue?: PQueue,
         seenInforms?: Map<string, any> // might be absurd but i do this to make map collide leaser
     }> = new Map()
@@ -616,8 +640,8 @@ if (mode == "http") {
             ready: false,
             tim: Date.now(),
             waiters: [],
-            sockets: new Map<string, { socket: Socket | undefined, bandwidth?: number, assumedClientIv?: bigint }>(),
-            seenInforms: new Map<string, any>(),
+            sockets: new Map(),
+            seenInforms: new Map(),
             seenInformsQueue: new PQueue({ concurrency: 1 }),
             symmetricKeyQueue: new PQueue({ concurrency: 1 })
         })
@@ -803,7 +827,6 @@ if (mode == "http") {
                 const extractIv = payload.subarray(0, 12)
                 const tag = payload.subarray(12, 28)
                 const connectionID = bufferToUuid(Buffer.from(payload.subarray(28, 44)))
-                await keyReady(mapOfKeys.get(prefix))
 
                 let baddi = false
                 await mapOfKeys.get(prefix)!.seenInformsQueue!.add(() => {
@@ -824,9 +847,26 @@ if (mode == "http") {
                 decipher!.setAAD(payload.subarray(28, 44), { plaintextLength: encryptedChunk.length })
                 const decryptedChunk1 = Buffer.concat([decipher!.update(encryptedChunk), decipher!.final()])
                 const things = decryptedChunk1.toString('utf8').split(',')!
-                const dstaddr = things[0]!
-                const dstport = parseInt(things[1]!)
+                const dh: { dh: Buffer | undefined } = { dh: undefined }
+                await keyReady(mapOfKeys.get(prefix)).finally(() => {
+                    dh.dh = crypto.diffieHellman({
+                        publicKey: crypto.createPublicKey({
+                            key: { kty: 'OKP', crv: 'X25519', x: things[3]! },
+                            format: 'jwk',
+                        }), privateKey: mapOfKeys.get(prefix)!.key!.privateKey!
+                    })
+                })
+
+                let dstaddr = things[0]!
+                let dstport = parseInt(things[1]!)
                 const atyp = things[2]!
+                let cmd = "1"
+                if (dstaddr == "0.0.0.0") {
+                    cmd = "3"
+                    return
+                }
+
+                //If cmd is 3 we should change listener to listen on udp datagrams, every destination is different
                 let clientIv = 0n
                 let clientAIv = 0n
                 const clientIvQueue = new PQueue({ concurrency: 1 })
@@ -834,15 +874,8 @@ if (mode == "http") {
                 let serverIv = (0n << 96n) - 1n
                 let iv: Buffer
                 const serverIvQueue = new PQueue({ concurrency: 1 })
-                const dh = crypto.diffieHellman({
-                    publicKey: crypto.createPublicKey({
-                        key: { kty: 'OKP', crv: 'X25519', x: things[3]! },
-                        format: 'jwk',
-                    }), privateKey: mapOfKeys.get(prefix)!.key!.privateKey!
-                })
-
-                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `normal${connectionID}`, 32))
-                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `ack${connectionID}`, 32))
+                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh!, secretFor(prefix), `normal${connectionID}`, 32))
+                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh!, secretFor(prefix), `ack${connectionID}`, 32))
 
                 let blconn1: Redis
                 if (mode == "redis")
@@ -939,7 +972,8 @@ if (mode == "http") {
                         request = await popperBuffer2(`${prefix}/proxy,${connectionID}/${inSeq}`, prefix, connectionID, aborti)
                     }
                     if (!request) {
-                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.end()
+                        if (cmd == "1")
+                            (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.end()
                         mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                         mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                         if (mode == "redis") {
@@ -971,7 +1005,8 @@ if (mode == "http") {
                     const decryptedChunk = Buffer.concat([decipher.update(encryptedChunk), decipher.final()])
                     if (!Buffer.from('end', 'binary').compare(decryptedChunk)) {
                         logger(`Freeing memory from client request in ${connectionID}:${dstaddr}:${dstport}`, "info")
-                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.end()
+                        if (cmd == "1")
+                            (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.end()
                         mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                         mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                         aborti.abort()
@@ -985,46 +1020,80 @@ if (mode == "http") {
                         }
                         break
                     }
+                    let fastestWorkingIP: string | undefined
+                    if (cmd == "3") {
+                        let DSTADDR1: string
+                        let portOffset1
+                        const m = decryptedChunk.subarray(10)
+                        switch (m[3]) { // ATYP
+                            case 0x01: // IPv4
+                                DSTADDR1 = [m[4], m[5], m[6], m[7]].join('.')
+                                portOffset1 = 8
+                                break
+                            case 0x03: // DOMAINNAME
+                                const numberOfBytes = m.readUInt8(4)
+                                DSTADDR1 = m.subarray(5, 5 + numberOfBytes).toString()
+                                portOffset1 = 5 + numberOfBytes
+                                break
+                            case 0x04: // IPv6
+                                let IPv6: string[] = []
+                                for (let i = 4; i < 20; i += 2)
+                                    IPv6.push(m.readUInt16BE(i).toString(16))
+                                DSTADDR1 = IPv6.join(':')
+                                portOffset1 = 20
+                                break
+                            default:
+                                return
+                        }
+                        dstport = m.readUInt16BE(portOffset1)
+                        dstaddr = DSTADDR1
+                        if (atyp === "3")
+                            fastestWorkingIP = await getFastestIP(dstaddr, dstport)
+                        else
+                            fastestWorkingIP = dstaddr;
+                        (mapOfKeys.get(prefix)!.sockets!.get(connectionID)!.socket as dgram.Socket).bind(dstport, fastestWorkingIP)
+                    }
                     const newVersion = decryptedChunk.subarray(0, 10)
                     inSeq = newVersion.toString('hex')
                     const realMsg = decryptedChunk.subarray(10)
                     if (!mapOfKeys.get(prefix)!.sockets!.has(connectionID)) {
-                        let fastestWorkingIP: string | undefined
-                        if (atyp === "3")
-                            fastestWorkingIP = await getFastestIP(dstaddr, dstport)
-                        else
-                            fastestWorkingIP = dstaddr
                         if (!fastestWorkingIP) {
-                            let msg = Buffer.from('end', 'binary')
-                            let ivCopy: Buffer
-                            await serverIvQueue.add(() => {
-                                iv = makeIv12Byte(serverIv--)
-                                ivCopy = iv
-                            })
-                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
-                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                            const tag = cipher.getAuthTag()
-                            if (mode != "s3")
-                                await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                            if (atyp === "3")
+                                fastestWorkingIP = await getFastestIP(dstaddr, dstport)
                             else
-                                try {
-                                    await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                } catch (reason) {
-                                    logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
-                                }
+                                fastestWorkingIP = dstaddr
+                            if (!fastestWorkingIP) {
+                                let msg = Buffer.from('end', 'binary')
+                                let ivCopy: Buffer
+                                await serverIvQueue.add(() => {
+                                    iv = makeIv12Byte(serverIv--)
+                                    ivCopy = iv
+                                })
+                                const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
+                                const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                const tag = cipher.getAuthTag()
+                                if (mode != "s3")
+                                    await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                else
+                                    try {
+                                        await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                    } catch (reason) {
+                                        logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
+                                    }
 
-                            if (mode == "redis") {
-                                clearInterval(interv!)
-                                clearInterval(pinger!)
-                                blconn1!.quit().catch(() => { })
-                                ackconn!.quit().catch(() => { })
+                                if (mode == "redis") {
+                                    clearInterval(interv!)
+                                    clearInterval(pinger!)
+                                    blconn1!.quit().catch(() => { })
+                                    ackconn!.quit().catch(() => { })
+                                }
+                                mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                                mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
+                                break
                             }
-                            mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
-                            mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
-                            break
                         }
-                        const appServer = net.createConnection(dstport, fastestWorkingIP)
-                        appServer.on('end', () => {
+                        const appServer: dgram.Socket | Socket = cmd == "1" ? net.createConnection(dstport, fastestWorkingIP) : dgram.createSocket('udp4')
+                        const endThere = () => {
                             logger(`FIN packet thrown error for ${connectionID}:${dstaddr}:${dstport}`, "info")
                             aborti.abort()
                             if (mode == "redis") {
@@ -1035,38 +1104,43 @@ if (mode == "http") {
                                 mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                                 mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             }
-                        })
-                        appServer.setTimeout(60000)
-                        appServer.on('timeout', () => {
-                            logger(`Timeout Occurred for ${connectionID}:${dstaddr}:${dstport}`, "info")
-                            aborti.abort()
-                            if (mode == "redis") {
-                                clearInterval(interv!)
-                                clearInterval(pinger!)
-                                blconn1!.quit().catch(() => { })
-                                ackconn!.quit().catch(() => { })
-                                mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
-                                mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
-                            }
-                        })
+                        }
+                        cmd == "1" ? (appServer as Socket).on('end', endThere) : (appServer as dgram.Socket).on('close', endThere);
+                        if (cmd == "1")
+                            (appServer as Socket).setTimeout(60000);
+                        if (cmd == "1")
+                            (appServer as Socket).on('timeout', () => {
+                                logger(`Timeout Occurred for ${connectionID}:${dstaddr}:${dstport}`, "info")
+                                aborti.abort()
+                                if (mode == "redis") {
+                                    clearInterval(interv!)
+                                    clearInterval(pinger!)
+                                    blconn1!.quit().catch(() => { })
+                                    ackconn!.quit().catch(() => { })
+                                    mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                                    mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
+                                }
+                            })
 
                         mapOfKeys.get(prefix)!.sockets!.set(connectionID, { socket: appServer })
                         const res = await new Promise<Boolean>((resolve) => {
                             const connectionTimeout = setTimeout(() => {
                                 if (appServer)
-                                    appServer.destroy()
+                                    cmd == "1" ? (appServer as Socket).destroy() : (appServer as dgram.Socket)?.disconnect()
                                 resolve(false)
                             }, 25000)
-                            appServer.once('connect', async () => {
+                            const ass = async () => {
                                 clearTimeout(connectionTimeout)
                                 resolve(true)
-                            })
-                            appServer.once('error', () => {
+                            }
+                            cmd == "1" ? (appServer as Socket).once('connect', ass) : (appServer as dgram.Socket).once('connect', ass)
+                            const assrror = () => {
                                 clearTimeout(connectionTimeout)
                                 if (appServer)
-                                    appServer.destroy()
+                                    cmd == "1" ? (appServer as Socket).destroy() : (appServer as dgram.Socket)?.disconnect()
                                 resolve(false)
-                            })
+                            }
+                            cmd == "1" ? (appServer as Socket).once('error', assrror) : (appServer as dgram.Socket).once('error', assrror)
                         })
                         if (!res) {
                             mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
@@ -1080,16 +1154,38 @@ if (mode == "http") {
                             break
                         }
 
-                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.write(realMsg!)
-
+                        cmd == "1" ? (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.write(realMsg!)
+                            : (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as dgram.Socket)?.send(realMsg!, async (err, _) => {
+                                if (err) {
+                                    logger(`Failed to send buffer to UDP ${connectionID}-${dstaddr}-${dstport}`, "error")
+                                    let msg = Buffer.from('end', 'binary')
+                                    let ivCopy: Buffer
+                                    await serverIvQueue.add(() => {
+                                        iv = makeIv12Byte(serverIv--)
+                                        ivCopy = iv
+                                    })
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
+                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                    const tag = cipher.getAuthTag()
+                                    if (mode != "s3")
+                                        await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                    else
+                                        try {
+                                            await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                        } catch (reason) {
+                                            logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
+                                        }
+                                    endThere()
+                                }
+                            })
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
                         let pqueue = new PQueue({ concurrency: 1 })
                         let length = 0
-                        appServer.on('data', (data: Buffer) => {
+                        const dataChannel = (data: Buffer) => {
                             if (timeout)
                                 clearTimeout(timeout)
-                            appServer.pause()
+                            cmd == "1" ? (appServer as Socket).pause() : getUdpHandle(appServer as dgram.Socket).recvStop()
                             pqueue.add(async () => {
                                 length += data.length
                                 buffass.push(data)
@@ -1156,10 +1252,43 @@ if (mode == "http") {
                                         length = 0
                                     })
                                 }, 100)
-                            }).finally(() => appServer.resume())
-                        })
+                            }).finally(() => cmd == "1" ? (appServer as Socket).resume() : getUdpHandle(appServer as dgram.Socket).recvStart())
+                        }
+                        appServer.on('data', dataChannel)
                     } else
-                        mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket?.write(realMsg!)
+                        cmd == "1" ? (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.write(realMsg!)
+                            : (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as dgram.Socket)?.send(realMsg!, async (err, _) => {
+                                if (err) {
+                                    logger(`Failed to send buffer to UDP ${connectionID}-${dstaddr}-${dstport}`, "error")
+                                    let msg = Buffer.from('end', 'binary')
+                                    let ivCopy: Buffer
+                                    await serverIvQueue.add(() => {
+                                        iv = makeIv12Byte(serverIv--)
+                                        ivCopy = iv
+                                    })
+                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
+                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                                    const tag = cipher.getAuthTag()
+                                    if (mode != "s3")
+                                        await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                    else
+                                        try {
+                                            await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                        } catch (reason) {
+                                            logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
+                                        }
+                                    logger(`FIN packet thrown error for ${connectionID}:${dstaddr}:${dstport}`, "info")
+                                    aborti.abort()
+                                    if (mode == "redis") {
+                                        clearInterval(interv!)
+                                        clearInterval(pinger!)
+                                        blconn1!.quit().catch(() => { })
+                                        ackconn!.quit().catch(() => { })
+                                        mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
+                                        mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
+                                    }
+                                }
+                            })
                 }
             } catch (e) {
                 logger(e as any)
@@ -1183,9 +1312,13 @@ if (mode == "http") {
                         }, 10000)
                     try {
                         while (true) {
-                            const payload = await blconn.brpopBuffer(`inform${prefix}`, 0)
-                            logger(`inform${prefix}-${bufferToUuid(payload?.[1]!.subarray(28, 44)!)}`, "info")
-                            callback(payload?.[1]!, prefix)
+                            const payload = (await blconn.brpopBuffer(`inform${prefix}`, 0))?.[1]!
+                            if (payload.byteLength > 1000) {
+                                logger("Received a big inform, this might be attack, dropping it", "error")
+                                return
+                            }
+                            logger(`inform${prefix}-${bufferToUuid(payload.subarray(28, 44)!)}`, "info")
+                            callback(payload, prefix)
                         }
                     } catch (e) {
                         await new Promise(r => setTimeout(r, 500))
@@ -1298,6 +1431,10 @@ if (mode == "http") {
                                             Bucket: bucketName, Key: key
                                         }))
                                         const payload = Buffer.from(await daljerk.Body!.transformToByteArray())
+                                        if (payload.byteLength > 1000) {
+                                            logger("Received a big inform, this might be attack, dropping it", "error")
+                                            return
+                                        }
                                         logger(`inform${prefix}-${bufferToUuid(payload!.subarray(28, 44)!)}`, "info")
                                         callback(await daljerk.Body!.transformToByteArray(), prefix)
                                     } catch (e) {
