@@ -514,6 +514,7 @@ setImmediate(async () => {
                             publicKey: serverPublicPKey, privateKey: key.privateKey
                         }), Buffer.from(config.hmacSHA256, 'base64'), secondHmacOfRandomBuffer, 32)))
                         signalKeyReady()
+                        logger("Ready", "info")
                         break
                     } catch (e) {
                         logger(e as any)

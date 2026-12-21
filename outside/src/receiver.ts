@@ -1093,8 +1093,25 @@ if (mode == "http") {
                             }
                         }
                         const appServer: dgram.Socket | Socket = cmd == "1" ? net.createConnection(dstport, fastestWorkingIP) : dgram.createSocket('udp4')
-                        const endThere = () => {
+                        const endThere = async () => {
                             logger(`FIN packet thrown error for ${connectionID}:${dstaddr}:${dstport}`, "info")
+                            let msg = Buffer.from('end', 'binary')
+                            let ivCopy: Buffer
+                            await serverIvQueue.add(() => {
+                                iv = makeIv12Byte(serverIv--)
+                                ivCopy = iv
+                            })
+                            const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
+                            const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
+                            const tag = cipher.getAuthTag()
+                            if (mode != "s3")
+                                await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                            else
+                                try {
+                                    await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
+                                } catch (reason) {
+                                    logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
+                                }
                             aborti.abort()
                             if (mode == "redis") {
                                 clearInterval(interv!)
@@ -1156,27 +1173,9 @@ if (mode == "http") {
 
                         cmd == "1" ? (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.write(realMsg!)
                             : (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as dgram.Socket)?.send(realMsg!, async (err, _) => {
-                                if (err) {
-                                    logger(`Failed to send buffer to UDP ${connectionID}-${dstaddr}-${dstport}`, "error")
-                                    let msg = Buffer.from('end', 'binary')
-                                    let ivCopy: Buffer
-                                    await serverIvQueue.add(() => {
-                                        iv = makeIv12Byte(serverIv--)
-                                        ivCopy = iv
-                                    })
-                                    const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
-                                    const encryptedMsg = Buffer.concat([cipher.update(msg), cipher.final()])
-                                    const tag = cipher.getAuthTag()
-                                    if (mode != "s3")
-                                        await conn!.lpush(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                    else
-                                        try {
-                                            await putObj(`${prefix}/appserver,${connectionID}/${outSeq}`, Buffer.concat([ivCopy!, tag, encryptedMsg]))
-                                        } catch (reason) {
-                                            logger(`Problem with ${connectionID}:${dstaddr}:${dstport} => \n${reason as any}`, "error")
-                                        }
+                                if (err)
                                     endThere()
-                                }
+
                             })
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
@@ -1427,6 +1426,7 @@ if (mode == "http") {
                             try {
                                 await Promise.all(sagjerk.entries().map(async ([key]) => {
                                     try {
+                                        logger("heree")
                                         const daljerk = await s32.send(new GetObjectCommand({
                                             Bucket: bucketName, Key: key
                                         }))
@@ -1436,7 +1436,7 @@ if (mode == "http") {
                                             return
                                         }
                                         logger(`inform${prefix}-${bufferToUuid(payload!.subarray(28, 44)!)}`, "info")
-                                        callback(await daljerk.Body!.transformToByteArray(), prefix)
+                                        callback(payload, prefix)
                                     } catch (e) {
                                         logger("Bad batch => \n" + e as any, "error")
                                     }
