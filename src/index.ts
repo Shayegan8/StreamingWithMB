@@ -752,11 +752,7 @@ const server = net.createServer((socket) => {
 
                 socket.on('timeout', () => {
                     if (CMD == 0x03)
-                        try {
-                            udpListener?.close()
-                        } catch (e) {
-
-                        }
+                        udpListener?.close()
                     if (pinger)
                         clearInterval(pinger)
                     if (inatervo)
@@ -826,6 +822,19 @@ const server = net.createServer((socket) => {
                             udpListener?.close()
                         socket.end()
                     })
+                let ready_ = false
+                const waiters_: Array<() => void> = []
+                function keyReady_(): Promise<void> {
+                    if (ready_) return Promise.resolve()
+                    return new Promise<void>((r) => waiters_.push(r))
+                }
+
+                function signalKeyReady_(): void {
+                    ready_ = true
+                    const ws = waiters_.splice(0)
+                    for (const w of ws) w()
+                }
+                const udpAddressObj: { addr?: net.AddressInfo } = {}
 
                 const imedo = setImmediate(async () => {
                     while (!ctl.signal.aborted) {
@@ -953,7 +962,8 @@ const server = net.createServer((socket) => {
                                 break
                             }
                             decryptedChunk = realMsg
-                            CMD == 0x01 ? socket?.write(decryptedChunk) : udpListener.send(decryptedChunk, udpListener.address().port, udpListener.address().address)
+                            await keyReady_()
+                            CMD == 0x01 ? socket?.write(decryptedChunk) : udpListener.send(decryptedChunk, udpAddressObj.addr!.port, udpAddressObj.addr!.address)
                         } catch (error) {
                             logger(error as any, "error")
                             if (mode == "redis") {
@@ -1019,6 +1029,7 @@ const server = net.createServer((socket) => {
                 })
                 switch (CMD) {
                     case 0x01:
+                        signalKeyReady_()
                         socket.on('data', (data: Buffer) => {
                             if (timejerk)
                                 clearTimeout(timejerk)
@@ -1107,13 +1118,15 @@ const server = net.createServer((socket) => {
                         udpListener = dgram.createSocket('udp4')
                         logger(`Binding UDP LISTENER for ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
                         udpListener.bind(0, '127.0.0.1')
+                        udpListener.once('listening', () => udpAddressObj.addr = udpListener.address())
+                        signalKeyReady_()
                         const server_reply1 = Buffer.alloc(10)
                         server_reply1[0] = 0x05 // VER
                         server_reply1[1] = 0x00 // REP
                         server_reply1[2] = 0x00 // RSV
                         server_reply1[3] = 0x01
                         server_reply1.set([127, 0, 0, 1], 4)
-                        server_reply1.writeUInt16BE(udpListener.address().port, 8)
+                        server_reply1.writeUInt16BE(udpAddressObj.addr!.port, 8)
                         socket.write(server_reply1)
                         logger(`UDP ASSOCIATION done for ${connectionID} with ${DSTADDR} destination`, "info")
                         udpListener.on('message', async (m, _) => { // Front api should handle this but we have this too
