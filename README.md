@@ -104,6 +104,7 @@ npm install
 ```
 npm run dev
 ```
+This runs client/server
 
 Sample config.json that should be in current directory you run the proxy client
 ```
