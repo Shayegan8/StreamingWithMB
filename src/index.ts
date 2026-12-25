@@ -732,14 +732,14 @@ const server = net.createServer((socket) => {
                             clearInterval(inatervo!)
                             clearImmediate(imedo)
                             if (CMD == 0x03)
-                                udpListener?.disconnect()
+                                udpListener?.close()
                             socket.end()
                         }
                     }, 10000)
 
                 socket.on('error', (e) => {
                     if (CMD == 0x03)
-                        udpListener?.disconnect()
+                        udpListener?.close()
                     logger(`Client error: ${e as any}`, "error")
                     if (pinger)
                         clearInterval(pinger)
@@ -752,7 +752,11 @@ const server = net.createServer((socket) => {
 
                 socket.on('timeout', () => {
                     if (CMD == 0x03)
-                        udpListener?.disconnect()
+                        try {
+                            udpListener?.close()
+                        } catch (e) {
+
+                        }
                     if (pinger)
                         clearInterval(pinger)
                     if (inatervo)
@@ -764,7 +768,7 @@ const server = net.createServer((socket) => {
 
                 socket.on('end', async () => {
                     if (CMD == 0x03)
-                        udpListener?.disconnect()
+                        udpListener?.close()
                     ctl.abort()
                     await pqueue.add(async () => {
                         logger(`Sending half close signal to proxy,${connectionID}:${DSTADDR}:${DSTPORT}`, "info")
@@ -819,7 +823,7 @@ const server = net.createServer((socket) => {
                         clearImmediate(imedo)
                         blconn!.disconnect(false)
                         if (CMD == 0x03)
-                            udpListener?.disconnect()
+                            udpListener?.close()
                         socket.end()
                     })
 
@@ -874,7 +878,7 @@ const server = net.createServer((socket) => {
                                     })
                                 }
                                 if (CMD == 0x03)
-                                    udpListener?.disconnect()
+                                    udpListener?.close()
                                 socket.end()
                                 break
                             }
@@ -909,7 +913,7 @@ const server = net.createServer((socket) => {
                                     })
                                 }
                                 if (CMD == 0x03)
-                                    udpListener?.disconnect()
+                                    udpListener?.close()
                                 socket.end()
                                 break
                             }
@@ -944,7 +948,7 @@ const server = net.createServer((socket) => {
                                     })
                                 }
                                 if (CMD == 0x03)
-                                    udpListener?.disconnect()
+                                    udpListener?.close()
                                 socket.end()
                                 break
                             }
@@ -1007,7 +1011,7 @@ const server = net.createServer((socket) => {
                                 clearInterval(inatervo)
                             clearImmediate(imedo)
                             if (CMD == 0x03)
-                                udpListener?.disconnect()
+                                udpListener?.close()
                             socket.end()
                             break
                         }
@@ -1101,6 +1105,7 @@ const server = net.createServer((socket) => {
                         break
                     case 0x03:
                         udpListener = dgram.createSocket('udp4')
+                        logger(`Binding UDP LISTENER for ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
                         udpListener.bind(0, '127.0.0.1')
                         const server_reply1 = Buffer.alloc(10)
                         server_reply1[0] = 0x05 // VER
