@@ -525,7 +525,7 @@ setImmediate(async () => {
         } catch (e) {
             logger(e as any)
         }
-        await new Promise((resolve) => setTimeout(resolve, 300000))
+        await new Promise((resolve) => setTimeout(resolve, 40000))
     }
 })
 
