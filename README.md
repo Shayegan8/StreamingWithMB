@@ -174,3 +174,4 @@ TODO:
 - better logging
 - Forward secrecy, replay attack protection, key exchanges for http mode
 - Deletion logic for redis similar to s3 removing flushdb/flushall
+- There's a fucking race thats fucks me from bottom so hard that I can't get away of thinking about in exactly the moment I don't wanna fucking code anymore, Problem is ok I send a request, then exchange interval comes in before reseting the waiter, it means theres a very very very short wall that i send a request with old symmetrickey, I hate this bug and I came with a solution that we send handshake after every n moment in normal requests but that would have the same race im fucking about, the only solution is making rtts longer which is also bad 
