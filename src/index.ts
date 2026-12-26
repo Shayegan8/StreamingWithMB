@@ -731,15 +731,25 @@ const server = net.createServer((socket) => {
                             clearInterval(pinger!)
                             clearInterval(inatervo!)
                             clearImmediate(imedo)
-                            if (CMD == 0x03)
-                                udpListener?.close()
                             socket.end()
+                            if (CMD == 0x03) {
+                                await new Promise<void>(async (resolve, reject) => {
+                                    setTimeout(async () => {
+                                        reject()
+                                    }, 3000)
+                                    await keyReady_()
+                                    resolve()
+                                })
+                                try {
+                                    udpListener?.close()
+                                } catch (e) {
+                                    logger(e as any, "error")
+                                }
+                            }
                         }
                     }, 10000)
 
-                socket.on('error', (e) => {
-                    if (CMD == 0x03)
-                        udpListener?.close()
+                socket.on('error', async (e) => {
                     logger(`Client error: ${e as any}`, "error")
                     if (pinger)
                         clearInterval(pinger)
@@ -748,11 +758,38 @@ const server = net.createServer((socket) => {
                     clearImmediate(imedo)
                     if (blconn)
                         blconn.quit().catch(() => { })
+                    if (CMD == 0x03) {
+                        await new Promise<void>(async (resolve, reject) => {
+                            setTimeout(async () => {
+                                reject()
+                            }, 3000)
+                            await keyReady_()
+                            resolve()
+                        })
+                        try {
+                            udpListener?.close()
+                        } catch (e) {
+                            logger(e as any, "error")
+                        }
+                    }
+
                 })
 
-                socket.on('timeout', () => {
-                    if (CMD == 0x03)
-                        udpListener?.close()
+                socket.on('timeout', async () => {
+                    if (CMD == 0x03) {
+                        await new Promise<void>(async (resolve, reject) => {
+                            setTimeout(async () => {
+                                reject()
+                            }, 3000)
+                            await keyReady_()
+                            resolve()
+                        })
+                        try {
+                            udpListener?.close()
+                        } catch (e) {
+                            logger(e as any, "error")
+                        }
+                    }
                     if (pinger)
                         clearInterval(pinger)
                     if (inatervo)
@@ -763,8 +800,20 @@ const server = net.createServer((socket) => {
                 })
 
                 socket.on('end', async () => {
-                    if (CMD == 0x03)
-                        udpListener?.close()
+                    if (CMD == 0x03) {
+                        await new Promise<void>(async (resolve, reject) => {
+                            setTimeout(async () => {
+                                reject()
+                            }, 3000)
+                            await keyReady_()
+                            resolve()
+                        })
+                        try {
+                            udpListener?.close()
+                        } catch (e) {
+                            logger(e as any, "error")
+                        }
+                    }
                     ctl.abort()
                     await pqueue.add(async () => {
                         logger(`Sending half close signal to proxy,${connectionID}:${DSTADDR}:${DSTPORT}`, "info")
@@ -812,14 +861,26 @@ const server = net.createServer((socket) => {
                 })
 
                 if (mode == "redis")
-                    blconn!.on('error', () => {
+                    blconn!.on('error', async () => {
                         logger("blconn error event: " + connectionID, "error")
                         clearInterval(pinger!)
                         clearInterval(inatervo!)
                         clearImmediate(imedo)
                         blconn!.disconnect(false)
-                        if (CMD == 0x03)
-                            udpListener?.close()
+                        if (CMD == 0x03) {
+                            await new Promise<void>(async (resolve, reject) => {
+                                setTimeout(async () => {
+                                    reject()
+                                }, 3000)
+                                await keyReady_()
+                                resolve()
+                            })
+                            try {
+                                udpListener?.close()
+                            } catch (e) {
+                                logger(e as any, "error")
+                            }
+                        }
                         socket.end()
                     })
                 let ready_ = false
@@ -886,8 +947,20 @@ const server = net.createServer((socket) => {
                                         redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     })
                                 }
-                                if (CMD == 0x03)
-                                    udpListener?.close()
+                                if (CMD == 0x03) {
+                                    await new Promise<void>(async (resolve, reject) => {
+                                        setTimeout(async () => {
+                                            reject()
+                                        }, 3000)
+                                        await keyReady_()
+                                        resolve()
+                                    })
+                                    try {
+                                        udpListener?.close()
+                                    } catch (e) {
+                                        logger(e as any, "error")
+                                    }
+                                }
                                 socket.end()
                                 break
                             }
@@ -921,9 +994,20 @@ const server = net.createServer((socket) => {
                                         redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     })
                                 }
-                                if (CMD == 0x03)
-                                    udpListener?.close()
-                                socket.end()
+                                if (CMD == 0x03) {
+                                    await new Promise<void>(async (resolve, reject) => {
+                                        setTimeout(async () => {
+                                            reject()
+                                        }, 3000)
+                                        await keyReady_()
+                                        resolve()
+                                    })
+                                    try {
+                                        udpListener?.close()
+                                    } catch (e) {
+                                        logger(e as any, "error")
+                                    }
+                                }
                                 break
                             }
                             const tag = response!.subarray(12, 28)
@@ -956,13 +1040,25 @@ const server = net.createServer((socket) => {
                                         redisOp((c) => c!.lpush(`${config.prefix}/proxy,${connectionID}/${inSeq}`, Buffer.concat([iv, tag, encryptedMsg])))
                                     })
                                 }
-                                if (CMD == 0x03)
-                                    udpListener?.close()
+                                if (CMD == 0x03) {
+                                    await new Promise<void>(async (resolve, reject) => {
+                                        setTimeout(async () => {
+                                            reject()
+                                        }, 3000)
+                                        await keyReady_()
+                                        resolve()
+                                    })
+                                    try {
+                                        udpListener?.close()
+                                    } catch (e) {
+                                        logger(e as any, "error")
+                                    }
+                                }
                                 socket.end()
                                 break
                             }
                             decryptedChunk = realMsg
-                            await keyReady_()
+
                             CMD == 0x01 ? socket?.write(decryptedChunk) : udpListener.send(decryptedChunk, udpAddressObj.addr!.port, udpAddressObj.addr!.address)
                         } catch (error) {
                             logger(error as any, "error")
@@ -1020,8 +1116,20 @@ const server = net.createServer((socket) => {
                             if (inatervo)
                                 clearInterval(inatervo)
                             clearImmediate(imedo)
-                            if (CMD == 0x03)
-                                udpListener?.close()
+                            if (CMD == 0x03) {
+                                await new Promise<void>(async (resolve, reject) => {
+                                    setTimeout(async () => {
+                                        reject()
+                                    }, 3000)
+                                    await keyReady_()
+                                    resolve()
+                                })
+                                try {
+                                    udpListener?.close()
+                                } catch (e) {
+                                    logger(e as any, "error")
+                                }
+                            }
                             socket.end()
                             break
                         }
