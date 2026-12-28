@@ -1309,8 +1309,9 @@ if (mode == "http") {
                             } catch (e) {
                             }
                         }, 10000)
-                    try {
-                        while (true) {
+
+                    while (true) {
+                        try {
                             const payload = (await blconn.brpopBuffer(`inform${prefix}`, 0))?.[1]!
                             if (payload.byteLength > 1000) {
                                 logger("Received a big inform, this might be attack, dropping it", "error")
@@ -1318,11 +1319,13 @@ if (mode == "http") {
                             }
                             logger(`inform${prefix}-${bufferToUuid(payload.subarray(28, 44)!)}`, "info")
                             callback(payload, prefix)
+                        } catch (e) {
+                            await new Promise(r => setTimeout(r, 500))
+                            logger(`In our inform buffer wasn't ok or there's a connectivity issue => \n` + e as any, "error")
+                            continue
                         }
-                    } catch (e) {
-                        await new Promise(r => setTimeout(r, 500))
-                        logger(`In our inform buffer wasn't ok or there's a connectivity issue => \n` + e as any, "error")
                     }
+
                 })
             } else {
                 while (true) {
