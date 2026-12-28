@@ -901,8 +901,8 @@ if (mode == "http") {
                             await ackconn!.ping()
                         } catch (e) {
                             clearInterval(pinger!)
-                            blconn1!.quit().catch(() => { })
-                            ackconn!.quit().catch(() => { })
+                            blconn1!.disconnect()
+                            ackconn!.disconnect()
                             clearInterval(interv!)
                             mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                             mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
@@ -979,8 +979,8 @@ if (mode == "http") {
                         if (mode == "redis") {
                             clearInterval(pinger!)
                             await blconn1!.del(`${prefix}/appserver,${connectionID}`)
-                            blconn1!.quit().catch(() => { })
-                            ackconn!.quit().catch(() => { })
+                            blconn1!.disconnect()
+                            ackconn!.disconnect()
                             clearInterval(interv!)
                         }
                         aborti.abort()
@@ -1013,8 +1013,8 @@ if (mode == "http") {
                         if (mode == "redis") {
                             clearInterval(interv!)
                             clearInterval(pinger!)
-                            blconn1!.quit().catch(() => { })
-                            ackconn!.quit().catch(() => { })
+                            blconn1!.disconnect()
+                            ackconn!.disconnect()
                             mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                             mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                         }
@@ -1084,8 +1084,8 @@ if (mode == "http") {
                                 if (mode == "redis") {
                                     clearInterval(interv!)
                                     clearInterval(pinger!)
-                                    blconn1!.quit().catch(() => { })
-                                    ackconn!.quit().catch(() => { })
+                                    blconn1!.disconnect()
+                                    ackconn!.disconnect()
                                 }
                                 mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                                 mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
@@ -1116,8 +1116,8 @@ if (mode == "http") {
                             if (mode == "redis") {
                                 clearInterval(interv!)
                                 clearInterval(pinger!)
-                                blconn1!.quit().catch(() => { })
-                                ackconn!.quit().catch(() => { })
+                                blconn1!.disconnect()
+                                ackconn!.disconnect()
                                 mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                                 mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             }
@@ -1132,8 +1132,8 @@ if (mode == "http") {
                                 if (mode == "redis") {
                                     clearInterval(interv!)
                                     clearInterval(pinger!)
-                                    blconn1!.quit().catch(() => { })
-                                    ackconn!.quit().catch(() => { })
+                                    blconn1!.disconnect()
+                                    ackconn!.disconnect()
                                     mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                                     mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                                 }
@@ -1165,8 +1165,8 @@ if (mode == "http") {
                             if (mode == "redis") {
                                 clearInterval(interv!)
                                 clearInterval(pinger!)
-                                blconn1!.quit().catch(() => { })
-                                ackconn!.quit().catch(() => { })
+                                blconn1!.disconnect()
+                                ackconn!.disconnect()
                             }
                             break
                         }
@@ -1281,8 +1281,8 @@ if (mode == "http") {
                                     if (mode == "redis") {
                                         clearInterval(interv!)
                                         clearInterval(pinger!)
-                                        blconn1!.quit().catch(() => { })
-                                        ackconn!.quit().catch(() => { })
+                                        blconn1!.disconnect()
+                                        ackconn!.disconnect()
                                         mapOfKeys.get(prefix)!.sockets!.delete(connectionID)
                                         mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                                     }

@@ -317,7 +317,7 @@ if (mode == "redis") {
     setInterval(async () => {
         intervQ.add(() => {
             try {
-                conn?.quit()
+                conn?.disconnect()
                 conn = newConn
             } catch (e) {
                 logger(`In interval this occurred ` + e as any, "error")
@@ -525,7 +525,7 @@ setImmediate(async () => {
         } catch (e) {
             logger(e as any)
         }
-        await new Promise((resolve) => setTimeout(resolve, 40000))
+        await new Promise((resolve) => setTimeout(resolve, 300000))
     }
 })
 
@@ -757,7 +757,7 @@ const server = net.createServer((socket) => {
                         clearInterval(inatervo)
                     clearImmediate(imedo)
                     if (blconn)
-                        blconn.quit().catch(() => { })
+                        blconn.disconnect()
                     if (CMD == 0x03) {
                         await new Promise<void>(async (resolve, reject) => {
                             setTimeout(async () => {
@@ -796,7 +796,7 @@ const server = net.createServer((socket) => {
                         clearInterval(inatervo)
                     clearImmediate(imedo)
                     if (blconn)
-                        blconn.quit().catch(() => { })
+                        blconn.disconnect()
                 })
 
                 socket.on('end', async () => {
@@ -854,9 +854,7 @@ const server = net.createServer((socket) => {
                         if (mode == "s3")
                             ctl.abort()
                         if (blconn)
-                            blconn.quit().catch((e) => {
-                                logger(e as any, "error")
-                            })
+                            blconn.disconnect()
                     })
                 })
 
@@ -934,7 +932,7 @@ const server = net.createServer((socket) => {
                                     clearInterval(inatervo)
                                 clearImmediate(imedo)
                                 if (blconn)
-                                    blconn.quit().catch(() => { })
+                                    blconn.disconnect()
                                 if (mode == "s3") {
                                     ctl.abort()
                                 } else if (mode == "redis") {
@@ -981,7 +979,7 @@ const server = net.createServer((socket) => {
                                     clearInterval(inatervo)
                                 clearImmediate(imedo)
                                 if (blconn)
-                                    blconn.quit().catch(() => { })
+                                    blconn.disconnect()
                                 if (mode == "s3") {
                                     ctl.abort()
                                 } else if (mode == "redis") {
@@ -1027,7 +1025,7 @@ const server = net.createServer((socket) => {
                                     clearInterval(inatervo)
                                 clearImmediate(imedo)
                                 if (blconn)
-                                    blconn.quit().catch(() => { })
+                                    blconn.disconnect()
                                 if (mode == "s3") {
                                     ctl.abort()
                                 } else {
