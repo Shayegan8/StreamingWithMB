@@ -1309,11 +1309,11 @@ process.on('uncaughtException', (error) => {
 const finishCallback = async () => {
     logger("Stopping the server", "info")
     server.close()
-    if (conn) {
+    /*if (conn) {
         logger("Flushing all", "info")
         await conn.flushdb()
         await conn.flushall()
-    }
+    }*/
     logger("Goodbye", "info")
     exit(0)
 }
