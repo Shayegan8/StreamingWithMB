@@ -1223,9 +1223,19 @@ const server = net.createServer((socket) => {
                     case 0x03:
                         udpListener = dgram.createSocket('udp4')
                         logger(`Binding UDP LISTENER for ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
-                        udpListener.bind(0, '127.0.0.1')
-                        udpListener.once('listening', () => udpAddressObj.addr = udpListener.address())
-                        signalKeyReady_()
+                        try {
+                            await new Promise<void>((resolve, reject) => {
+                                udpListener.once('error', reject)
+                                udpListener.bind(0, '127.0.0.1', () => {
+                                    udpListener.off('error', reject)
+                                    resolve()
+                                })
+                            })
+                        } catch (e) {
+                            logger(`UDP bind failed: ${e}`, "error")
+                            socket.end()
+                            break
+                        }
                         const server_reply1 = Buffer.alloc(10)
                         server_reply1[0] = 0x05 // VER
                         server_reply1[1] = 0x00 // REP
@@ -1235,7 +1245,10 @@ const server = net.createServer((socket) => {
                         server_reply1.writeUInt16BE(udpAddressObj.addr!.port, 8)
                         socket.write(server_reply1)
                         logger(`UDP ASSOCIATION done for ${connectionID} with ${DSTADDR} destination`, "info")
-                        udpListener.on('message', async (m, _) => { // Front api should handle this but we have this too
+                        udpListener.on('message', async (m, rinfo) => { // Front api should handle this but we have this too
+                            udpAddressObj.addr ??= rinfo
+                            if (rinfo.port !== udpAddressObj.addr.port || rinfo.address !== udpAddressObj.addr.address)
+                                return
                             if (m[2] != 0x00) {
                                 logger(`This proxy dosent support FRAG != 0x00, ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
                                 return
@@ -1269,6 +1282,7 @@ const server = net.createServer((socket) => {
                             })
                             getUdpHandle(udpListener).recvStart()
                         })
+                        signalKeyReady_()
                         break
                     default:
                         break
