@@ -331,8 +331,8 @@ async function getConn() {
         if (conn?.status == "ready")
             return conn
         const connB = await new Promise<any>((resolve) => {
-            conn!.on('ready', () => resolve(false))
-            conn!.on('error', (e) => resolve(e))
+            conn!.once('ready', () => resolve(false))
+            conn!.once('error', (e) => resolve(e))
         })
         if (connB) {
             logger("Connectivity issue", "error")
