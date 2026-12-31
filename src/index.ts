@@ -595,7 +595,6 @@ const bandwidthChange = (rtt: { rtt: number }, prefix: string, rttQueue: PQueue,
 
 const server = net.createServer((socket) => {
     let httpAborter: AbortController | null = null
-    socket.setTimeout(60000)
     socket.once('data', (data1: Buffer) => {
         if (data1[0] != 0x05)
             return socket.end()
@@ -635,6 +634,8 @@ const server = net.createServer((socket) => {
                 DSTPORT = data.readUInt16BE(portOffset)
                 const ATYP = data[3]
                 const CMD = data[1]
+                if (CMD == 0x01)
+                    socket.setTimeout(60000)
                 logger(`ATYP: ${Buffer.from(ATYP.toString()).toString('binary')}, Address: ${DSTADDR}:${DSTPORT}`, "info")
                 logger(`CMD: ${CMD}`, "info")
                 // We have CONNECT and UDP ASSOCIATION 
@@ -1185,7 +1186,7 @@ const server = net.createServer((socket) => {
                         socket.write(server_reply1)
                         logger(`UDP ASSOCIATION done for ${connectionID} with ${DSTADDR} destination`, "info")
                         udpListener.on('message', async (m, rinfo) => { // Front api should handle this but we have this too
-                            if (!ready) {
+                            if (!ready_) {
                                 udpListener.connect(rinfo.port, rinfo.address)
                                 signalKeyReady_()
                             }
@@ -1195,7 +1196,7 @@ const server = net.createServer((socket) => {
                             }
                             getUdpHandle(udpListener).recvStop()
                             let newVersion: Buffer
-                            const preMsg = Buffer.alloc(10 + 16 + m.length)
+                            const preMsg = Buffer.alloc(10 + m.length)
                             await clientIvQueue.add(async () => {
                                 const iv = makeIv12Byte(clientIv++)
                                 const jerk = crypto.randomBytes(10)

@@ -842,19 +842,17 @@ if (mode == "http") {
                 }
                 const encryptedChunk = payload.subarray(44)
                 let decipher: crypto.DecipherGCM
+                await keyReady(mapOfKeys.get(prefix))
                 await mapOfKeys.get(prefix)!.symmetricKeyQueue!.add(() => decipher = crypto.createDecipheriv("aes-256-gcm", mapOfKeys.get(prefix)!.symmetricKey!, extractIv))
                 decipher!.setAuthTag(tag)
                 decipher!.setAAD(payload.subarray(28, 44), { plaintextLength: encryptedChunk.length })
                 const decryptedChunk1 = Buffer.concat([decipher!.update(encryptedChunk), decipher!.final()])
                 const things = decryptedChunk1.toString('utf8').split(',')!
-                const dh: { dh: Buffer | undefined } = { dh: undefined }
-                await keyReady(mapOfKeys.get(prefix)).finally(() => {
-                    dh.dh = crypto.diffieHellman({
-                        publicKey: crypto.createPublicKey({
-                            key: { kty: 'OKP', crv: 'X25519', x: things[3]! },
-                            format: 'jwk',
-                        }), privateKey: mapOfKeys.get(prefix)!.key!.privateKey!
-                    })
+                const dh = crypto.diffieHellman({
+                    publicKey: crypto.createPublicKey({
+                        key: { kty: 'OKP', crv: 'X25519', x: things[3]! },
+                        format: 'jwk',
+                    }), privateKey: mapOfKeys.get(prefix)!.key!.privateKey!
                 })
 
                 let dstaddr = things[0]!
@@ -862,10 +860,9 @@ if (mode == "http") {
                 const atyp = things[2]!
                 let cmd = "1"
                 let fastestWorkingIP: string | undefined
-                if (dstaddr == "0.0.0.0") {
+                if (dstaddr == "0.0.0.0")
                     cmd = "3"
-                    return
-                }
+
                 //If cmd is 3 we should change listener to listen on udp datagrams, every destination is different
                 let clientIv = 0n
                 let clientAIv = 0n
@@ -875,8 +872,8 @@ if (mode == "http") {
                 let serverIv = (0n << 96n) - 1n
                 let iv: Buffer
                 const serverIvQueue = new PQueue({ concurrency: 1 })
-                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh!, secretFor(prefix), `normal${connectionID}`, 32))
-                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh!, secretFor(prefix), `ack${connectionID}`, 32))
+                const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `normal${connectionID}`, 32))
+                const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh, secretFor(prefix), `ack${connectionID}`, 32))
                 let appServer: dgram.Socket | Socket
                 if (cmd == "3")
                     appServer = dgram.createSocket('udp4')
@@ -1054,24 +1051,26 @@ if (mode == "http") {
                             fastestWorkingIP = await getFastestIP(dstaddr, dstport)
                         else
                             fastestWorkingIP = dstaddr;
-                        let breakOrNot = false
-                        await new Promise<void>((resolve, reject) => {
-                            (appServer! as dgram.Socket).once('error', reject);
-                            (appServer! as dgram.Socket).bind(0, '127.0.0.1', () => {
-                                (appServer! as dgram.Socket).off('error', reject)
-                                resolve()
-                            })
-                        }).catch((e) => {
-                            logger(`UDP bind failed: ${e}`, "error")
-                            breakOrNot = true
-                        })
-                        if (breakOrNot)
-                            throw new Error("UDP ERROR");
                     }
                     const newVersion = decryptedChunk.subarray(0, 10)
                     inSeq = newVersion.toString('hex')
                     const realMsg = cmd == "3" ? m!.subarray(portOffset1!) : decryptedChunk.subarray(10)
                     if (!mapOfKeys.get(prefix)!.sockets!.has(connectionID)) {
+                        if (cmd == "3") {
+                            let breakOrNot = false
+                            await new Promise<void>((resolve, reject) => {
+                                (appServer! as dgram.Socket).once('error', reject);
+                                (appServer! as dgram.Socket).bind(0, '0.0.0.0', () => {
+                                    (appServer! as dgram.Socket).off('error', reject)
+                                    resolve()
+                                })
+                            }).catch((e) => {
+                                logger(`UDP bind failed: ${e}`, "error")
+                                breakOrNot = true
+                            })
+                            if (breakOrNot)
+                                throw new Error("UDP ERROR");
+                        }
                         if (!fastestWorkingIP) {
                             if (atyp === "3")
                                 fastestWorkingIP = await getFastestIP(dstaddr, dstport)
@@ -1081,7 +1080,7 @@ if (mode == "http") {
                                 let msg = Buffer.from('end', 'binary')
                                 let ivCopy: Buffer
                                 await serverIvQueue.add(() => {
-                                    iv = makeIv12Byte(serverIv--)
+                                    iv = makeIv12Byte(serverIv)
                                     ivCopy = iv
                                 })
                                 const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
@@ -1114,7 +1113,7 @@ if (mode == "http") {
                             let msg = Buffer.from('end', 'binary')
                             let ivCopy: Buffer
                             await serverIvQueue.add(() => {
-                                iv = makeIv12Byte(serverIv--)
+                                iv = makeIv12Byte(serverIv)
                                 ivCopy = iv
                             })
                             const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
@@ -1280,7 +1279,7 @@ if (mode == "http") {
                                     let msg = Buffer.from('end', 'binary')
                                     let ivCopy: Buffer
                                     await serverIvQueue.add(() => {
-                                        iv = makeIv12Byte(serverIv--)
+                                        iv = makeIv12Byte(serverIv)
                                         ivCopy = iv
                                     })
                                     const cipher = crypto.createCipheriv("aes-256-gcm", usingSymmetricKey1, ivCopy!)
