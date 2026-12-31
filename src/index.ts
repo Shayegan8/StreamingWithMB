@@ -330,8 +330,8 @@ async function getConn() {
     try {
         if (conn?.status == "ready")
             return conn
-        let readyListener: () => void = () => {}
-        let errorListener: (e: any) => void = () => {}
+        let readyListener: () => void = () => { }
+        let errorListener: (e: any) => void = () => { }
         const connB = await new Promise((resolve) => {
             readyListener = () => resolve(false)
             errorListener = (e: any) => resolve(e)
@@ -1161,19 +1161,20 @@ const server = net.createServer((socket) => {
                     case 0x03:
                         udpListener = dgram.createSocket('udp4')
                         logger(`Binding UDP LISTENER for ${connectionID}-${DSTADDR}-${DSTPORT}`, "info")
-                        try {
-                            await new Promise<void>((resolve, reject) => {
-                                udpListener.once('error', reject)
-                                udpListener.bind(0, '127.0.0.1', () => {
-                                    udpListener.off('error', reject)
-                                    resolve()
-                                })
+                        let brokeOrNot = false
+                        await new Promise<void>((resolve, reject) => {
+                            udpListener.once('error', reject)
+                            udpListener.bind(0, '127.0.0.1', () => {
+                                udpListener.off('error', reject)
+                                resolve()
                             })
-                        } catch (e) {
+                        }).catch((e) => {
                             logger(`UDP bind failed: ${e}`, "error")
                             socket.end()
+                            brokeOrNot = true
+                        })
+                        if (brokeOrNot)
                             break
-                        }
                         const server_reply1 = Buffer.alloc(10)
                         server_reply1[0] = 0x05 // VER
                         server_reply1[1] = 0x00 // REP

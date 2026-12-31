@@ -861,14 +861,15 @@ if (mode == "http") {
                 let dstport = parseInt(things[1]!)
                 const atyp = things[2]!
                 let cmd = "1"
+                let fastestWorkingIP: string | undefined
                 if (dstaddr == "0.0.0.0") {
                     cmd = "3"
                     return
                 }
-
                 //If cmd is 3 we should change listener to listen on udp datagrams, every destination is different
                 let clientIv = 0n
                 let clientAIv = 0n
+                let once = false
                 const clientIvQueue = new PQueue({ concurrency: 1 })
                 const clientAIvQueue = new PQueue({ concurrency: 1 })
                 let serverIv = (0n << 96n) - 1n
@@ -876,7 +877,9 @@ if (mode == "http") {
                 const serverIvQueue = new PQueue({ concurrency: 1 })
                 const usingSymmetricKey1 = Buffer.from(crypto.hkdfSync('sha256', dh.dh!, secretFor(prefix), `normal${connectionID}`, 32))
                 const usingSymmetricKeyACK = Buffer.from(crypto.hkdfSync('sha256', dh.dh!, secretFor(prefix), `ack${connectionID}`, 32))
-
+                let appServer: dgram.Socket | Socket
+                if (cmd == "3")
+                    appServer = dgram.createSocket('udp4')
                 let blconn1: Redis
                 if (mode == "redis")
                     blconn1 = makeRedis()
@@ -1020,11 +1023,11 @@ if (mode == "http") {
                         }
                         break
                     }
-                    let fastestWorkingIP: string | undefined
+                    let portOffset1: number
+                    let m: Buffer
                     if (cmd == "3") {
                         let DSTADDR1: string
-                        let portOffset1
-                        const m = decryptedChunk.subarray(10)
+                        m = decryptedChunk.subarray(10)
                         switch (m[3]) { // ATYP
                             case 0x01: // IPv4
                                 DSTADDR1 = [m[4], m[5], m[6], m[7]].join('.')
@@ -1051,11 +1054,23 @@ if (mode == "http") {
                             fastestWorkingIP = await getFastestIP(dstaddr, dstport)
                         else
                             fastestWorkingIP = dstaddr;
-                        (mapOfKeys.get(prefix)!.sockets!.get(connectionID)!.socket as dgram.Socket).bind(dstport, fastestWorkingIP)
+                        let breakOrNot = false
+                        await new Promise<void>((resolve, reject) => {
+                            (appServer! as dgram.Socket).once('error', reject);
+                            (appServer! as dgram.Socket).bind(0, '127.0.0.1', () => {
+                                (appServer! as dgram.Socket).off('error', reject)
+                                resolve()
+                            })
+                        }).catch((e) => {
+                            logger(`UDP bind failed: ${e}`, "error")
+                            breakOrNot = true
+                        })
+                        if (breakOrNot)
+                            throw new Error("UDP ERROR");
                     }
                     const newVersion = decryptedChunk.subarray(0, 10)
                     inSeq = newVersion.toString('hex')
-                    const realMsg = decryptedChunk.subarray(10)
+                    const realMsg = cmd == "3" ? m!.subarray(portOffset1!) : decryptedChunk.subarray(10)
                     if (!mapOfKeys.get(prefix)!.sockets!.has(connectionID)) {
                         if (!fastestWorkingIP) {
                             if (atyp === "3")
@@ -1092,9 +1107,10 @@ if (mode == "http") {
                                 break
                             }
                         }
-                        const appServer: dgram.Socket | Socket = cmd == "1" ? net.createConnection(dstport, fastestWorkingIP) : dgram.createSocket('udp4')
+                        if (cmd == "1")
+                            appServer = net.createConnection(dstport, fastestWorkingIP)
                         const endThere = async () => {
-                            logger(`FIN packet thrown error for ${connectionID}:${dstaddr}:${dstport}`, "info")
+                            logger(`FIN packet thrown, error for ${connectionID}:${dstaddr}:${dstport}`, "info")
                             let msg = Buffer.from('end', 'binary')
                             let ivCopy: Buffer
                             await serverIvQueue.add(() => {
@@ -1122,11 +1138,11 @@ if (mode == "http") {
                                 mapOfKeys.get(prefix)!.seenInforms!.delete(connectionID)
                             }
                         }
-                        cmd == "1" ? (appServer as Socket).on('end', endThere) : (appServer as dgram.Socket).on('close', endThere);
+                        cmd == "1" ? (appServer! as Socket).on('end', endThere) : (appServer! as dgram.Socket).on('close', endThere);
                         if (cmd == "1")
-                            (appServer as Socket).setTimeout(60000);
+                            (appServer! as Socket).setTimeout(60000);
                         if (cmd == "1")
-                            (appServer as Socket).on('timeout', () => {
+                            (appServer! as Socket).on('timeout', () => {
                                 logger(`Timeout Occurred for ${connectionID}:${dstaddr}:${dstport}`, "info")
                                 aborti.abort()
                                 if (mode == "redis") {
@@ -1139,7 +1155,7 @@ if (mode == "http") {
                                 }
                             })
 
-                        mapOfKeys.get(prefix)!.sockets!.set(connectionID, { socket: appServer })
+                        mapOfKeys.get(prefix)!.sockets!.set(connectionID, { socket: appServer! })
                         const res = await new Promise<Boolean>((resolve) => {
                             const connectionTimeout = setTimeout(() => {
                                 if (appServer)
@@ -1171,11 +1187,10 @@ if (mode == "http") {
                             break
                         }
 
-                        cmd == "1" ? (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.write(realMsg!)
-                            : (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as dgram.Socket)?.send(realMsg!, async (err, _) => {
+                        cmd == "1" ? (appServer! as Socket)?.write(realMsg!)
+                            : (appServer! as dgram.Socket)?.send(realMsg!, dstport, fastestWorkingIP, (err, _) => {
                                 if (err)
                                     endThere()
-
                             })
                         let buffass: Buffer[] = []
                         let timeout: NodeJS.Timeout
@@ -1253,10 +1268,13 @@ if (mode == "http") {
                                 }, 100)
                             }).finally(() => cmd == "1" ? (appServer as Socket).resume() : getUdpHandle(appServer as dgram.Socket).recvStart())
                         }
-                        appServer.on('data', dataChannel)
+                        if (cmd == "1")
+                            (appServer! as Socket).on('data', dataChannel)
+                        else
+                            (appServer! as dgram.Socket).on('message', (data, _) => dataChannel(data))
                     } else
                         cmd == "1" ? (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as Socket)?.write(realMsg!)
-                            : (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as dgram.Socket)?.send(realMsg!, async (err, _) => {
+                            : (mapOfKeys.get(prefix)!.sockets!.get(connectionID)?.socket as dgram.Socket)?.send(realMsg!, dstport, fastestWorkingIP, async (err, _) => {
                                 if (err) {
                                     logger(`Failed to send buffer to UDP ${connectionID}-${dstaddr}-${dstport}`, "error")
                                     let msg = Buffer.from('end', 'binary')
