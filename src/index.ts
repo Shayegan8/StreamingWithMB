@@ -330,10 +330,16 @@ async function getConn() {
     try {
         if (conn?.status == "ready")
             return conn
-        const connB = await new Promise<any>((resolve) => {
-            conn!.once('ready', () => resolve(false))
-            conn!.once('error', (e) => resolve(e))
+        let readyListener: () => void = () => {}
+        let errorListener: (e: any) => void = () => {}
+        const connB = await new Promise((resolve) => {
+            readyListener = () => resolve(false)
+            errorListener = (e: any) => resolve(e)
+            conn!.once('ready', readyListener)
+            conn!.once('error', errorListener)
         })
+        conn!.off('ready', readyListener)
+        conn!.off('ready', errorListener)
         if (connB) {
             logger("Connectivity issue", "error")
             conn = makeRedis()
